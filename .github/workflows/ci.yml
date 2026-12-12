@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Debug -DKUCHI_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build-linux
+      - name: Unit tests
+        run: ctest --test-dir build-linux -L unit --output-on-failure
+      - name: Integration tests (pty)
+        run: ctest --test-dir build-linux -L integration --output-on-failure
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (MSVC)
+        run: cmake -S . -B build-msvc
+      - name: Build
+        run: cmake --build build-msvc --config Debug
+      - name: Unit tests
+        run: ctest --test-dir build-msvc -C Debug -L unit --output-on-failure
+      # The Windows console integration test is not run in CI (no interactive console).

@@ -1,7 +1,9 @@
 # Kuchi - Local development
 
-How to build, test and run Kuchi locally. The commands assume the project
-has a `CMakeLists.txt` (planned; see [architecture.md](architecture.md) for the planned layout).
+How to build, test and run Kuchi locally. The commands use the
+`CMakeLists.txt` at the repo root (layout: [architecture.md](architecture.md)). Useful options:
+`-DKUCHI_WARNINGS_AS_ERRORS=ON` (default OFF), `-DKUCHI_BUILD_TESTS` / `-DKUCHI_BUILD_EXAMPLES`
+(default ON only when Kuchi is the top-level project).
 
 ## Quick start (this repo only)
 
@@ -81,13 +83,13 @@ There is no upstream, so **there are no fakes** (no `tests/fakes/` directory).
 | CTest label | What it contains | Needs a tty? |
 |-------------|------------------|--------------|
 | `unit` | Parser / escape-sequence tests driven by **byte fixtures**: golden byte streams to `KuchiEvent` (arrows, enter, esc, resize sequences), input buffer caps, overlong ESC and paste-storm rejection, capability (color level) inference from fixture values. Fast, deterministic. | No |
-| `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). | Yes |
+| `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). Implemented so far: `test_pty` (Linux), which runs the demo inside a pseudo-terminal it creates itself (so it needs no tty of its own), sends keys and a resize, and checks alt screen enter/leave, the frame text, and termios restore after q / Esc / Ctrl+C / SIGTERM / SIGHUP / SIGSEGV. Windows has no automated tty test. | Yes (pty test: no, it makes its own) |
 
 The M2 parser fuzz harness reuses the same byte-in / event-out entry point as the unit tests.
 
 What cannot run in a container:
 
-- The **Windows VT backend** (and Windows Terminal / conhost behavior): build and run natively on Windows.
+- The **Windows VT backend** (and Windows Terminal / conhost behavior): build and run natively on Windows. The container can only *compile-check* it with mingw-w64 (see [Cross-compile check](#cross-compile-check-of-the-windows-backend)).
 - Any real-tty demo without `podman run -it`: a plain container has no tty, so run demos with `-it`.
 - The container exercises the **POSIX tty** backend only.
 
@@ -96,9 +98,10 @@ What Kuchi offers downstream (informational, not a promise): a source-level cont
 
 ## Podman
 
-The image (`Containerfile`) is gcc 14 on Debian bookworm with cmake, ninja and gdb.
+The image (`Containerfile`) is gcc 14 on Debian bookworm with cmake, ninja, gdb and mingw-w64.
 **The container builds and runs the POSIX tty backend only**; the Windows VT backend must
-be built natively on Windows. Run demos with `-it` so the container has a real tty.
+be built and run natively on Windows (the container can only cross-compile it, see below).
+Run demos with `-it` so the container has a real tty.
 
 ```powershell
 # one-time: build the image
@@ -119,6 +122,22 @@ visible for work on another project, mount the parent folder instead
 
 If the mount is empty, run `podman machine start` first and make sure the repo
 is under a folder shared with the Podman machine (`C:\Users\...` by default).
+
+## Cross-compile check of the Windows backend
+
+The image also has `mingw-w64`, so `src/kuchi_win_vt.c`, the library, the demo and the unit
+tests can be **compiled** (not run) for Windows from the Linux container. This only proves
+the code compiles warning-free with `-Wall -Wextra -Wpedantic -Werror`; it says nothing about
+runtime behavior on Windows.
+
+```bash
+# inside the container (or: podman run --rm -v ... kuchi-dev bash -c "<these commands>")
+cmake -S . -B build-mingw -G Ninja \
+  -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+  -DKUCHI_WARNINGS_AS_ERRORS=ON
+cmake --build build-mingw
+# produces build-mingw/libkuchi.a, hello_alt_screen.exe and tests/*.exe; do not run them here
+```
 
 ## Native Windows (gcc / MSVC)
 

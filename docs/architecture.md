@@ -9,11 +9,13 @@ kuchi/
     kuchi_core.c
     kuchi_win_vt.c
     kuchi_posix_tty.c
-    kuchi_input.c
+    kuchi_input.c         (+ kuchi_input.h: OS-independent byte -> event state machine)
     kuchi_caps.c
+    kuchi_internal.h      (private: shared state and the backend interface)
   tests/                  (unit: parser byte fixtures; integration: tty demos; no fakes - no upstream)
   examples/hello_alt_screen.c
   docs/
+  .github/workflows/ci.yml
   CMakeLists.txt
   CHANGELOG.md
   Containerfile
@@ -36,7 +38,7 @@ typedef enum {
     KUCHI_COLOR_TRUE
 } KuchiColorLevel;
 
-typedef struct KuchiEvent KuchiEvent; /* key, resize, mouse?, tick external */
+typedef struct KuchiEvent KuchiEvent; /* 0.1.0: key + resize; mouse and tick are not in 0.1.0 */
 
 typedef struct KuchiTerm KuchiTerm;
 
@@ -49,11 +51,32 @@ int  kuchi_leave_alt(KuchiTerm *t);
 KuchiColorLevel kuchi_color_level(const KuchiTerm *t);
 void kuchi_size(const KuchiTerm *t, int *cols, int *rows);
 
-int  kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms);
-int  kuchi_present(KuchiTerm *t, /* buffer type TBD */ const void *frame);
+int  kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms);  /* 1 event, 0 timeout, <0 error */
+int  kuchi_present(KuchiTerm *t, const char *frame, size_t len); /* UTF-8 ANSI string, verbatim */
+
+const char *kuchi_strerror(int code);    /* added in 0.1.0; see contract.md */
 ```
 
 Public header stays small. No widget types. No style types.
+
+### Cell grid vs ANSI string (decision)
+
+Decided for **v0.1.0**: Kuchi presents an **ANSI string buffer**, not a cell grid.
+`kuchi_present` takes a UTF-8 byte string that already contains ANSI/VT sequences and
+writes it verbatim to the terminal, preceded by cursor-home, as a single write. Kuchi does
+not parse, validate, diff or clip the string, and has no damage regions. If synchronized
+update is supported (M1), it wraps the write; that is not part of M0.
+
+Why: Irodori (a sibling library, independent of Kuchi) produces styled strings, so the
+string buffer is the natural hand-off, and it avoids a second cell/style model inside
+Kuchi. Cost: no partial redraw; callers redraw whole frames (the demo ends every line with
+`ESC[K` and the frame with `ESC[J` instead of clearing the screen). A cell grid with
+damage regions stays possible later behind a different `kuchi_*` entry point; the present
+API is `experimental` ([contract.md](contract.md#api-stability)).
+
+Caller responsibilities: a frame must not emit a newline after the last row (that scrolls
+the alternate screen), and untrusted text placed in a frame can inject escape sequences
+(see [security.md](security.md)).
 
 ---
 
@@ -77,3 +100,61 @@ Public header stays small. No widget types. No style types.
 | Full redraw vs damage | Simple vs fast; damage needs cell grid |
 | Legacy conhost | Extra branches; skip until Windows Terminal path is solid |
 | Unicode input | UTF-8 on Unix vs UTF-16 on Windows — normalize to UTF-8 events early |
+
+---
+
+## M0 implementation notes (v0.1.0)
+
+How the layout above is realised, and choices the earlier docs left open.
+
+**Structure.** `kuchi_core.c` owns the lifecycle, the poll loop and `kuchi_present`. A
+backend (`kuchi_posix_tty.c` or `kuchi_win_vt.c`, selected by CMake) implements the small
+interface in `kuchi_internal.h` (`kuchi_plat_open/restore/close/write/read/query_size/now_ms`).
+`kuchi_input.c` is a pure byte-in / event-out state machine with no OS calls; it is what the
+unit tests (and the later fuzz harness) drive. `kuchi_caps.c` holds the pure color-level
+inference function plus a thin environment reader.
+
+**One terminal at a time.** Backends keep their saved modes in file statics so that signal
+and console-control handlers can restore them; `kuchi_open` therefore fails with
+`KUCHI_ERR_STATE` while another `KuchiTerm` is open.
+
+**Restore paths.** `kuchi_close`, an `atexit` hook, and best-effort fatal-exit hooks:
+- POSIX: handlers for SIGINT, SIGTERM, SIGHUP, SIGQUIT and the crash signals (SIGSEGV,
+  SIGABRT, SIGBUS, SIGFPE, SIGILL) that restore using only `write` and `tcsetattr`
+  (async-signal-safe), reset the handler and re-raise, so the exit status is unchanged.
+  A signal that already has a non-default handler (the application's, a sanitizer's) is
+  left alone, and no alternate signal stack is used, so a stack-overflow SIGSEGV is not
+  covered. SIGKILL cannot be handled; SIGWINCH is handled via a self-pipe.
+- Windows: a console control handler (Ctrl+Break, window close, logoff, shutdown) and an
+  unhandled-exception filter (chained to the previous one) restore the console modes and
+  the output code page.
+- Restore writes `ESC[0m ESC[?25h` (reset SGR, show cursor) plus `ESC[?1049l` if the alt
+  screen is active, then restores the saved termios / console modes and discards
+  pending input.
+
+**Alt screen** is idempotent rather than counted: entering twice or leaving when not active
+is a no-op, and `kuchi_close` leaves it if still active. Entering also clears the screen.
+
+**Input.** Raw mode with `ISIG` off: Ctrl+C / Ctrl+Z arrive as `KUCHI_KEY_CHAR` with
+`KUCHI_MOD_CTRL`, not as signals (the application decides). Output flags are untouched, so
+`\n` in a frame returns to column 0 on both backends. A lone ESC is told apart from an
+escape sequence by a 25 ms silence; up to `KUCHI_INPUT_MAX_SEQ` (32) CSI bytes are kept,
+longer sequences are skipped to their final byte, unknown sequences are dropped, and
+malformed UTF-8 yields U+FFFD. Mouse and bracketed paste are not parsed in 0.1.0.
+
+**Windows backend** (written from the documented console API; compiled with mingw-w64 only,
+never run on Windows when this was written).
+- Output: `ENABLE_VIRTUAL_TERMINAL_PROCESSING` and `SetConsoleOutputCP(CP_UTF8)`; frames are
+  written as UTF-8 bytes with `WriteFile` (no `WriteConsoleW` conversion). The previous code
+  page is restored on exit. A console that cannot enable VT processing yields
+  `KUCHI_ERR_UNSUPPORTED` (no legacy conhost path).
+- Input: `ENABLE_VIRTUAL_TERMINAL_INPUT` with `ReadConsoleInputW`; UTF-16 key characters are
+  converted to UTF-8 bytes and fed to the same parser as on Unix (lone surrogates are
+  dropped).
+- Resize: the window size is re-read after every wake-up and at least every 50 ms;
+  `WINDOW_BUFFER_SIZE_EVENT` merely wakes the wait earlier.
+
+**Color level (M0, basic).** `NO_COLOR` (non-empty) wins; then `COLORTERM` containing
+`truecolor`/`24bit`, `WT_SESSION` (Windows Terminal) and `TERM` (`*256color`, `*-direct`,
+`dumb`, otherwise 16); a Windows console without `TERM` is reported as 256. The full
+capability matrix is M1.

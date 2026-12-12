@@ -1,4 +1,7 @@
 build*/
+out/
+.vs/
+Testing/
 CMakeUserPresets.json
 .cache/
 compile_commands.json

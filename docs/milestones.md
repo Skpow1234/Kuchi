@@ -17,11 +17,18 @@ releases may break the API in a minor bump (see [contract.md](contract.md#versio
 **Goal:** a restore-safe open / alt screen / input / frame / resize demo on two platforms.
 
 **Deliverables:**
-- [ ] Open / close with mode restore
-- [ ] Alt screen on/off
-- [ ] Read arrows, enter, esc
+- [x] Open / close with mode restore
+- [x] Alt screen on/off
+- [x] Read arrows, enter, esc
 - [ ] Draw a static frame without obvious tear
-- [ ] Resize event
+- [x] Resize event
+
+**Status (v0.1.0 candidate):** the checked items are verified on the **POSIX tty backend** only
+(`ctest -L unit` plus the `integration` pty test in a Linux container, including restore after
+`q`/Esc/Ctrl+C/SIGTERM/SIGHUP/SIGSEGV). The **Windows VT backend** is written and compile-checked
+with mingw-w64 but has **never been run**, and no real terminal emulator was used. The frame is
+a single write, but "without obvious tear" has not been judged visually, so that item stays
+open. M0 is not done until the Exit and Verify lines below hold on Windows Terminal.
 
 **Exit:** ~200-line demo stable on **Windows Terminal** + one Unix terminal.
 

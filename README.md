@@ -23,7 +23,7 @@ All project documentation lives in [`docs/`](docs/).
 ## Root files
 
 - `CHANGELOG.md` - release notes (versions follow [docs/contract.md](docs/contract.md#versioning))
-- `Containerfile` - Linux gcc image for the POSIX tty backend (Podman or Docker)
+- `Containerfile` - Linux gcc image for the POSIX tty backend, plus mingw-w64 to compile-check the Windows backend (Podman or Docker)
 
 ## How to reference these docs
 
