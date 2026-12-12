@@ -11,11 +11,18 @@ kuchi/
     kuchi_posix_tty.c
     kuchi_input.c
     kuchi_caps.c
-  tests/
+  tests/                  (unit: parser byte fixtures; integration: tty demos; no fakes - no upstream)
   examples/hello_alt_screen.c
+  docs/
   CMakeLists.txt
+  CHANGELOG.md
+  Containerfile
+  .gitignore
   README.md
 ```
+
+No `cmake/Dependencies.cmake` and no `tests/fakes/`: Kuchi has no upstream
+(see [relations.md](relations.md#requires)).
 
 ---
 
@@ -55,7 +62,7 @@ Public header stays small. No widget types. No style types.
 1. **Restore is sacred** — `atexit` / explicit `kuchi_close`; document SEH/signal limits.
 2. **VT-first** — same sequence dialect on Windows and Unix; fork only at syscall edges.
 3. **Untrusted input** — cap buffers; reject overlong / nested ESC storms.
-4. **Capability honesty** — wrong truecolor guess muddies Irodori; detect and expose.
+4. **Capability honesty** — wrong truecolor guess muddies upper-layer styling (Chakai/the app maps Kuchi's level to Irodori's own enum); detect and expose.
 5. **No policy above I/O** — Kuchi does not know “list selection” or “form field.”
 6. **Test the parser** — golden byte streams → `KuchiEvent`; fuzz later.
 7. **TTY or refuse** — interactive APIs should fail clearly when stdout is not a tty.

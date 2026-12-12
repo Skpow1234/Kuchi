@@ -2,7 +2,21 @@
 
 ## Milestones
 
-### M0 — Proof
+| Milestone | Release tag | Requires (upstream) |
+|-----------|-------------|---------------------|
+| M0 — Proof | v0.1.0 | none |
+| M1 — Caps + present | v0.2.0 | none |
+| M2 — Hardening | v0.3.0 | none |
+| M3 — Optional substrate | v0.4.0 | none |
+
+Dependencies are stated authoritatively in [relations.md](relations.md#requires). All 0.x
+releases may break the API in a minor bump (see [contract.md](contract.md#versioning)).
+
+### M0 — Proof (release: v0.1.0)
+
+**Goal:** a restore-safe open / alt screen / input / frame / resize demo on two platforms.
+
+**Deliverables:**
 - [ ] Open / close with mode restore
 - [ ] Alt screen on/off
 - [ ] Read arrows, enter, esc
@@ -11,21 +25,57 @@
 
 **Exit:** ~200-line demo stable on **Windows Terminal** + one Unix terminal.
 
-### M1 — Caps + present
+**Verify:** `ctest -L unit` passes (parser byte fixtures); `examples/hello_alt_screen` runs on Windows Terminal and on one Unix tty (`podman run -it` is enough for the Unix side) and the shell is usable after exit.
+
+**Requires:** none.
+
+### M1 — Caps + present (release: v0.2.0)
+
+**Goal:** expose terminal capabilities and present frames cleanly.
+
+**Deliverables:**
 - [ ] Color level detection
 - [ ] Cursor show/hide
 - [ ] Synchronized update when supported (`CSI ?2026` or equivalent path)
 - [ ] Document support matrix (WT, conhost, xterm-compatible)
 
-### M2 — Hardening
+**Verify:** `ctest -L unit` passes including capability-inference tests; the demo reports the detected color level and uses synchronized update where supported; the support matrix document exists.
+
+**Requires:** none.
+
+### M2 — Hardening (release: v0.3.0)
+
+**Goal:** make input handling and teardown robust against hostile input and abnormal exit.
+
+**Deliverables:**
 - [ ] Input buffer caps + overlong ESC tests
 - [ ] Fuzz input parser
 - [ ] Crash/kill restore checklist
 - [ ] CI on Windows + Linux (+ macOS if you care)
 
-### M3 — Optional substrate
+**Verify:** `ctest -L unit` includes the overlong ESC and cap tests; the fuzz harness runs without findings; the kill/crash restore checklist passes by hand; CI is green on Windows and Linux.
+
+**Requires:** none.
+
+### M3 — Optional substrate (release: v0.4.0)
+
+**Goal:** decide, with evidence, whether a termbox2 substrate is warranted behind `kuchi_*`.
+
+**Deliverables:**
 - [ ] Evaluate termbox2 behind `kuchi_*` **only if** cell/event pain dominates
 - [ ] Still no notcurses unless multimedia is a real requirement
+
+**Verify:** a written evaluation outcome exists; if a substrate is adopted it is an optional target (OFF by default) and `ctest -L unit` still passes with it OFF.
+
+**Requires:** none.
+
+---
+
+## Suggested start
+
+Guidance, not a requirement: Kuchi has no upstream, so M0 can start at any time. Begin
+with the open / alt screen / restore path and the parser fixtures before the Windows-specific
+input details.
 
 ---
 

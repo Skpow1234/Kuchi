@@ -22,8 +22,11 @@ A thin, restore-safe **terminal backend** that:
 6. Presents a frame with minimal tear (synchronized update when available)
 7. **Always** restores console/tty state on exit, interrupt, and best-effort crash paths
 
-Kuchi is the **foundation**. Irodori styles strings; Chakai runs the loop;
-Ishidatami draws widgets — all of them present through Kuchi.
+Kuchi is the **foundation** and a **leaf**: it requires no other package
+(see [relations.md](relations.md#requires)). It is independent and consumable by
+tag (see [contract.md](contract.md#versioning)). Irodori is independent of Kuchi
+(it styles strings and defines its own color enum); Chakai, Kogatana and Enpei use
+Kuchi directly (informational, not a promise).
 
 ### In scope (MVP → v1)
 
