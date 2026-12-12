@@ -7,6 +7,7 @@
 | Language | **C17** |
 | Compilers | MSVC (Windows primary), clang/gcc (Unix CI) |
 | Build | CMake target `kuchi` (static lib) |
+| Containers | Podman (Linux gcc image via `Containerfile`); see [development.md](development.md) |
 | Test | CTest; parser unit tests; optional PTY integration |
 | Lint | `/W4` / clang-tidy |
 | Deps | **None** for MVP (VT-only). Optional later: termbox2 under the hood |

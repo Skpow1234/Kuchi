@@ -15,6 +15,7 @@ All project documentation lives in [`docs/`](docs/).
 | [docs/tech-stack.md](docs/tech-stack.md) | Language (C17), build, platform and library choices |
 | [docs/milestones.md](docs/milestones.md) | Milestones M0-M3 and success metrics |
 | [docs/security.md](docs/security.md) | Security considerations and threat notes |
+| [docs/development.md](docs/development.md) | Build, test and run locally (Podman and native gcc), sibling dependencies |
 
 ## How to reference these docs
 
@@ -26,3 +27,5 @@ All project documentation lives in [`docs/`](docs/).
 ## Tech stack at a glance
 
 C17. See [docs/tech-stack.md](docs/tech-stack.md) for details.
+
+Build and run: [docs/development.md](docs/development.md) (Podman `Containerfile` included).
