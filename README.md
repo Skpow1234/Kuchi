@@ -24,6 +24,7 @@ All project documentation lives in [`docs/`](docs/).
 
 - `CHANGELOG.md` - release notes (versions follow [docs/contract.md](docs/contract.md#versioning))
 - `Containerfile` - Linux gcc image for the POSIX tty backend, plus mingw-w64 to compile-check the Windows backend (Podman or Docker)
+- `CONTRIBUTING.md` - rules: compile and test before pushing; at least 5 unit tests per feature (read it before contributing)
 
 ## How to reference these docs
 

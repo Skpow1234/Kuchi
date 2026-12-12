@@ -6,9 +6,11 @@ All notable changes to Kuchi are documented here, in the style of
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
 ### Added
 - Initial documentation baseline.
-- M0 implementation (v0.1.0 candidate): `kuchi_open` / `kuchi_close` with guaranteed mode
+- M0 implementation: `kuchi_open` / `kuchi_close` with guaranteed mode
   restore (`atexit` plus best-effort signal / console-control hooks), alt screen, key and resize
   events through an OS-independent input parser, `kuchi_size`, basic `kuchi_color_level`,
   `kuchi_present`, POSIX tty backend, Windows VT console backend (compile-checked only),
