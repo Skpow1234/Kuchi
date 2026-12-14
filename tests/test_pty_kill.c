@@ -167,7 +167,8 @@ static void pump(int ms)
                 S.len += (size_t)n;
             }
         } else {
-            (void)read(S.master, scratch, sizeof scratch);
+            ssize_t dropped = read(S.master, scratch, sizeof scratch);
+            (void)dropped; /* output is discarded on purpose; assigning keeps warn_unused_result quiet */
         }
     }
 }
