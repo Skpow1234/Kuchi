@@ -9,10 +9,13 @@
  * opened and then reacts to keys:
  *   q  leave the alt screen, kuchi_close(), exit 0
  *   x  exit(0) WITHOUT closing (the atexit restore path)
+ *   s  pretend a synchronized-update frame is in flight, then raise(SIGTERM)
+ *   S  same, then exit(0) without kuchi_close()
+ *   h  hide the text cursor (0.3.0), then keep running: the restore paths must show it again
  *   anything else: redraws "state: key '<c>'"; a resize redraws "state: resize"
  * On failure it prints "open failed rc=<code>: <message>" to stderr and exits 1.
  */
-#include <kuchi/kuchi.h>
+#include "kuchi_internal.h" /* test only: KuchiTerm fields (in_sync) for the 's' / 'S' keys */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +23,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -49,13 +53,15 @@ static void draw(KuchiTerm *t, const char *state)
 {
     char buf[512];
     int cols, rows, tty, cx, n;
+    KuchiCaps caps = {KUCHI_COLOR_NONE, 0};
 
     kuchi_size(t, &cols, &rows);
     count_tty_fds(&tty, &cx);
+    (void)kuchi_caps(t, &caps);
     n = snprintf(buf, sizeof buf,
-                 "state: %s\x1b[K\r\nsize: %dx%d\x1b[K\r\ncolor: %d\x1b[K\r\n"
+                 "state: %s\x1b[K\r\nsize: %dx%d\x1b[K\r\ncolor: %d sync: %d\x1b[K\r\n"
                  "ttyfds: %d cloexec: %d\x1b[K\x1b[J",
-                 state, cols, rows, (int)kuchi_color_level(t), tty, cx);
+                 state, cols, rows, (int)caps.color, caps.sync_update, tty, cx);
     if (n > 0 && (size_t)n < sizeof buf) {
         (void)kuchi_present(t, buf, (size_t)n);
     }
@@ -113,6 +119,22 @@ int main(int argc, char **argv)
             }
             if (ev.codepoint == 'x') {
                 exit(0); /* no kuchi_close(): the atexit hook must restore the terminal */
+            }
+#ifndef _WIN32
+            if (ev.codepoint == 's' || ev.codepoint == 'S') {
+                /* Simulate "a synchronized-update frame is in flight": the restore path must
+                 * write CSI ?2026 l. 's' dies by SIGTERM, 'S' by exit() (atexit hook). */
+                t->in_sync = 1;
+                if (ev.codepoint == 's') {
+                    raise(SIGTERM);
+                }
+                exit(0);
+            }
+#endif
+            if (ev.codepoint == 'h') {
+                (void)kuchi_cursor_show(t, 0); /* hidden: every exit path must show it again */
+                draw(t, "cursor hidden");
+                continue;
             }
             snprintf(state, sizeof state, "key '%c'", (int)(ev.codepoint & 0x7F));
         } else {

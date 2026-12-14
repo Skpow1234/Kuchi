@@ -12,10 +12,10 @@ kuchi/
     kuchi_input.c         (+ kuchi_input.h: OS-independent byte -> event state machine)
     kuchi_caps.c
     kuchi_internal.h      (private: shared state and the backend interface)
-  tests/                  (unit: parser byte fixtures, open options; integration: pty demos; no fakes - no upstream)
+  tests/                  (unit: parser byte fixtures, open options, capability inference, present framing; integration: pty demos; no fakes - no upstream)
   examples/hello_alt_screen.c
   examples/confirm.c     (0.2.0: yes/no prompt that works under $(...), pipes, redirects)
-  docs/
+  docs/                  (incl. support-matrix.md, 0.3.0)
   .github/workflows/ci.yml
   CMakeLists.txt
   CHANGELOG.md
@@ -39,6 +39,8 @@ typedef enum {
     KUCHI_COLOR_TRUE
 } KuchiColorLevel;
 
+typedef struct KuchiCaps KuchiCaps;   /* 0.3.0: { KuchiColorLevel color; int sync_update; } */
+
 typedef struct KuchiEvent KuchiEvent; /* 0.1.0: key + resize; mouse and tick are not in 0.1.0 */
 
 typedef struct KuchiTerm KuchiTerm;
@@ -51,6 +53,8 @@ int  kuchi_enter_alt(KuchiTerm *t);
 int  kuchi_leave_alt(KuchiTerm *t);
 
 KuchiColorLevel kuchi_color_level(const KuchiTerm *t);
+int  kuchi_caps(const KuchiTerm *t, KuchiCaps *out);   /* 0.3.0: color + sync_update */
+int  kuchi_cursor_show(KuchiTerm *t, int visible);     /* 0.3.0 */
 void kuchi_size(const KuchiTerm *t, int *cols, int *rows);
 
 int  kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms);  /* 1 event, 0 timeout, <0 error */
@@ -66,8 +70,8 @@ Public header stays small. No widget types. No style types.
 Decided for **v0.1.0**: Kuchi presents an **ANSI string buffer**, not a cell grid.
 `kuchi_present` takes a UTF-8 byte string that already contains ANSI/VT sequences and
 writes it verbatim to the terminal, preceded by cursor-home, as a single write. Kuchi does
-not parse, validate, diff or clip the string, and has no damage regions. If synchronized
-update is supported (M1), it wraps the write; that is not part of M0.
+not parse, validate, diff or clip the string, and has no damage regions. Since 0.3.0 (M1), if
+synchronized update is supported the same single write is wrapped in `CSI ?2026 h` / `l`.
 
 Why: Irodori (a sibling library, independent of Kuchi) produces styled strings, so the
 string buffer is the natural hand-off, and it avoids a second cell/style model inside
@@ -132,7 +136,8 @@ and console-control handlers can restore them; `kuchi_open` therefore fails with
 - Windows: a console control handler (Ctrl+Break, window close, logoff, shutdown) and an
   unhandled-exception filter (chained to the previous one) restore the console modes and
   the output code page.
-- Restore writes `ESC[0m ESC[?25h` (reset SGR, show cursor) plus `ESC[?1049l` if the alt
+- Restore writes `ESC[?2026l` first if a synchronized-update frame was in flight (0.3.0), then
+  `ESC[0m ESC[?25h` (reset SGR, show cursor) plus `ESC[?1049l ESC[?25h` if the alt
   screen is active, then restores the saved termios / console modes and discards
   pending input.
 
@@ -158,10 +163,52 @@ never run on Windows when this was written).
 - Resize: the window size is re-read after every wake-up and at least every 50 ms;
   `WINDOW_BUFFER_SIZE_EVENT` merely wakes the wait earlier.
 
-**Color level (M0, basic).** `NO_COLOR` (non-empty) wins; then `COLORTERM` containing
+**Color level (M0, basic; superseded by the M1 rules below).** `NO_COLOR` (non-empty) wins; then `COLORTERM` containing
 `truecolor`/`24bit`, `WT_SESSION` (Windows Terminal) and `TERM` (`*256color`, `*-direct`,
 `dumb`, otherwise 16); a Windows console without `TERM` is reported as 256. The full
 capability matrix is M1.
+
+---
+
+## M1 implementation notes (v0.3.0)
+
+**Capability inference is a pure function of an environment snapshot.** `kuchi_caps.c` defines
+an internal `KuchiEnv` (the variables Kuchi reads, plus `is_windows` and `win_vt`) and
+`kuchi_caps_infer_color_env` / `kuchi_caps_infer_sync` / `kuchi_caps_infer`, all free of I/O.
+`kuchi_caps_env_read` fills the snapshot through a replaceable getenv (`kuchi_caps_set_getenv`),
+so unit tests inject fixture environments and nothing depends on the machine running them. The
+old pure function `kuchi_caps_infer_color(no_color, term, colorterm, wt_session, is_windows)`
+stays as a wrapper. The rules are written down in three places that must agree: the header
+comment, [contract.md](contract.md#decisions-for-v030) and [support-matrix.md](support-matrix.md).
+
+**When it runs.** `kuchi_open*` calls `kuchi_plat_open` first (which verifies the terminal and
+enables VT mode, so a failed open still has no effect), then `kuchi_plat_vt_active()` (POSIX: 1;
+Windows: `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is on) and the inference; the result is stored in
+`KuchiTerm::caps`. Capabilities are therefore only computed for a verified terminal. No
+terminal query is sent (see the contract for why).
+
+**Write seam.** The core writes through `kuchi_core_write()`, which is `kuchi_plat_write()`
+unless a test installed a hook (`kuchi_core_set_write_hook`). Unit tests drive `kuchi_present`,
+`kuchi_cursor_show` and `kuchi_enter_alt` on a calloc'd `KuchiTerm` and compare the captured
+bytes: no tty, no fake backend. The restore paths in the backends are not behind the seam (they
+are signal-handler code that must use the raw descriptor) and are covered by the pty tests.
+
+**Present framing.** `kuchi_present` builds `[ESC[?2026h] ESC[H frame [ESC[?2026l]` in its
+scratch buffer and writes it in one call, so begin, frame and end cannot be split by Kuchi. The
+in-flight flag `KuchiTerm::in_sync` is set before the write and cleared after a successful one;
+both backends' restore function writes `ESC[?2026l` when it is set, *before* the reset and the
+alt screen leave, so the terminal is never left frozen inside a block.
+
+**Cursor.** `kuchi_cursor_show` writes `ESC[?25h` / `ESC[?25l` each time. There is no cursor
+state in the core: the restore paths always write `ESC[?25h`, so there is nothing to track. When
+the alt screen is active the restore string is `ESC[0m ESC[?25h ESC[?1049l ESC[?25h` (shown
+again after the leave, in case a terminal ties the mode to the screen).
+
+**Why environment only, and why an allow-list.** Replies to terminal queries are asynchronous
+and can be lost, and a reply handler can swallow user keystrokes. The environment is
+deterministic and testable; its weakness (it can lie, e.g. through ssh or tmux) is handled
+conservatively: multiplexers are denied for sync and ignored for identity hints, and anything
+unknown gets no sync. Details and evidence levels: [support-matrix.md](support-matrix.md).
 
 ---
 

@@ -65,9 +65,13 @@ static void restore_now(void)
         return;
     }
     t = g_term;
+    if (t != NULL && t->in_sync) {
+        /* A frame was in flight: never leave the terminal inside a synchronized-update block. */
+        write_best_effort(KUCHI_SEQ_SYNC_END, (DWORD)(sizeof(KUCHI_SEQ_SYNC_END) - 1));
+        t->in_sync = 0;
+    }
     if (t != NULL && t->alt_active) {
-        write_best_effort(KUCHI_SEQ_RESET KUCHI_SEQ_ALT_LEAVE,
-                          (DWORD)(sizeof(KUCHI_SEQ_RESET KUCHI_SEQ_ALT_LEAVE) - 1));
+        write_best_effort(KUCHI_SEQ_RESTORE_ALT, (DWORD)(sizeof(KUCHI_SEQ_RESTORE_ALT) - 1));
         t->alt_active = 0;
     } else {
         write_best_effort(KUCHI_SEQ_RESET, (DWORD)(sizeof(KUCHI_SEQ_RESET) - 1));
@@ -114,6 +118,15 @@ int kuchi_plat_query_size(int *cols, int *rows)
         return -1;
     }
     return 0;
+}
+
+int kuchi_plat_vt_active(void)
+{
+    DWORD mode = 0;
+    if (g_out == NULL || g_out == INVALID_HANDLE_VALUE || !GetConsoleMode(g_out, &mode)) {
+        return 0;
+    }
+    return (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
 }
 
 static void release_handles(void)
@@ -220,6 +233,7 @@ void kuchi_plat_close(KuchiTerm *t)
     }
     g_term = NULL;
     t->alt_active = 0;
+    t->in_sync = 0;
     release_handles(); /* closes CONIN$ / CONOUT$ only if Kuchi opened them */
 }
 /* ---- I/O ---- */

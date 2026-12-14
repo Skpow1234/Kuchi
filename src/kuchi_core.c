@@ -7,6 +7,17 @@
 /* The single open terminal; used only by the atexit hook. */
 static KuchiTerm *g_active = NULL;
 static int g_atexit_registered = 0;
+static KuchiWriteHook g_write_hook = NULL; /* unit-test seam, see kuchi_internal.h */
+
+void kuchi_core_set_write_hook(KuchiWriteHook hook)
+{
+    g_write_hook = hook;
+}
+
+int kuchi_core_write(const char *buf, size_t len)
+{
+    return g_write_hook != NULL ? g_write_hook(buf, len) : kuchi_plat_write(buf, len);
+}
 
 static void kuchi_atexit_restore(void)
 {
@@ -62,12 +73,17 @@ static int open_with(KuchiTerm **out, const KuchiOpenOptions *opts)
         return KUCHI_ERR_NOMEM;
     }
     kuchi_input_init(&t->parser);
-    t->color = kuchi_caps_detect_color();
 
     rc = kuchi_plat_open(t, opts);
     if (rc != KUCHI_OK) {
         free(t);
         return rc;
+    }
+    {
+        /* Only for a terminal that was verified and put into VT mode (never before). */
+        KuchiEnv env;
+        kuchi_caps_env_read(&env, kuchi_plat_vt_active());
+        kuchi_caps_infer(&env, &t->caps);
     }
     t->last_byte_ms = kuchi_plat_now_ms();
     g_active = t;
@@ -110,7 +126,7 @@ int kuchi_enter_alt(KuchiTerm *t)
         return KUCHI_OK;
     }
     t->alt_active = 1; /* set first: a signal mid-write must still leave the alt screen */
-    rc = kuchi_plat_write(KUCHI_SEQ_ALT_ENTER, sizeof(KUCHI_SEQ_ALT_ENTER) - 1);
+    rc = kuchi_core_write(KUCHI_SEQ_ALT_ENTER, sizeof(KUCHI_SEQ_ALT_ENTER) - 1);
     if (rc != KUCHI_OK) {
         t->alt_active = 0;
     }
@@ -126,14 +142,34 @@ int kuchi_leave_alt(KuchiTerm *t)
     if (!t->alt_active) {
         return KUCHI_OK;
     }
-    rc = kuchi_plat_write(KUCHI_SEQ_ALT_LEAVE, sizeof(KUCHI_SEQ_ALT_LEAVE) - 1);
+    rc = kuchi_core_write(KUCHI_SEQ_ALT_LEAVE, sizeof(KUCHI_SEQ_ALT_LEAVE) - 1);
     t->alt_active = 0;
     return rc;
 }
 
 KuchiColorLevel kuchi_color_level(const KuchiTerm *t)
 {
-    return t != NULL ? t->color : KUCHI_COLOR_NONE;
+    return t != NULL ? t->caps.color : KUCHI_COLOR_NONE;
+}
+
+int kuchi_caps(const KuchiTerm *t, KuchiCaps *out)
+{
+    if (t == NULL || out == NULL) {
+        return KUCHI_ERR_ARG;
+    }
+    *out = t->caps;
+    return KUCHI_OK;
+}
+
+int kuchi_cursor_show(KuchiTerm *t, int visible)
+{
+    if (t == NULL) {
+        return KUCHI_ERR_ARG;
+    }
+    if (visible) {
+        return kuchi_core_write(KUCHI_SEQ_CURSOR_SHOW, sizeof(KUCHI_SEQ_CURSOR_SHOW) - 1);
+    }
+    return kuchi_core_write(KUCHI_SEQ_CURSOR_HIDE, sizeof(KUCHI_SEQ_CURSOR_HIDE) - 1);
 }
 
 void kuchi_size(const KuchiTerm *t, int *cols, int *rows)
@@ -149,15 +185,19 @@ void kuchi_size(const KuchiTerm *t, int *cols, int *rows)
 int kuchi_present(KuchiTerm *t, const char *frame, size_t len)
 {
     const size_t home = sizeof(KUCHI_SEQ_HOME) - 1;
-    size_t need;
+    const size_t sbeg = sizeof(KUCHI_SEQ_SYNC_BEGIN) - 1;
+    const size_t send = sizeof(KUCHI_SEQ_SYNC_END) - 1;
+    const int sync = t != NULL && t->caps.sync_update != 0;
+    size_t need, off;
+    int rc;
 
     if (t == NULL || (frame == NULL && len != 0)) {
         return KUCHI_ERR_ARG;
     }
-    if (len > ((size_t)-1) / 2 - home) {
+    if (len > ((size_t)-1) / 2 - home - sbeg - send) {
         return KUCHI_ERR_ARG;
     }
-    need = home + len;
+    need = (sync ? sbeg : 0) + home + len + (sync ? send : 0);
     if (need > t->out_cap) {
         size_t cap = t->out_cap != 0 ? t->out_cap : 4096;
         char *p;
@@ -171,11 +211,26 @@ int kuchi_present(KuchiTerm *t, const char *frame, size_t len)
         t->out = p;
         t->out_cap = cap;
     }
-    memcpy(t->out, KUCHI_SEQ_HOME, home);
-    if (len != 0) {
-        memcpy(t->out + home, frame, len);
+    off = 0;
+    if (sync) {
+        memcpy(t->out, KUCHI_SEQ_SYNC_BEGIN, sbeg);
+        off = sbeg;
     }
-    return kuchi_plat_write(t->out, need); /* one write: cursor-home + frame */
+    memcpy(t->out + off, KUCHI_SEQ_HOME, home);
+    off += home;
+    if (len != 0) {
+        memcpy(t->out + off, frame, len);
+        off += len;
+    }
+    if (sync) {
+        memcpy(t->out + off, KUCHI_SEQ_SYNC_END, send);
+        t->in_sync = 1; /* set before the write: a signal mid-write must close the block */
+    }
+    rc = kuchi_core_write(t->out, need); /* one write: [sync begin] cursor-home frame [sync end] */
+    if (sync && rc == KUCHI_OK) {
+        t->in_sync = 0; /* on a failed write it stays set, so restore ends the block */
+    }
+    return rc;
 }
 
 /* Re-query the size after a resize notification; true if it really changed. */

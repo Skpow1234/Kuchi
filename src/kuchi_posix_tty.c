@@ -81,9 +81,13 @@ static void restore_now(void)
     }
     g_mode_changed = 0;
     t = g_term;
+    if (t != NULL && t->in_sync) {
+        /* A frame was in flight: never leave the terminal inside a synchronized-update block. */
+        write_best_effort(KUCHI_SEQ_SYNC_END, sizeof(KUCHI_SEQ_SYNC_END) - 1);
+        t->in_sync = 0;
+    }
     if (t != NULL && t->alt_active) {
-        write_best_effort(KUCHI_SEQ_RESET KUCHI_SEQ_ALT_LEAVE,
-                          sizeof(KUCHI_SEQ_RESET KUCHI_SEQ_ALT_LEAVE) - 1);
+        write_best_effort(KUCHI_SEQ_RESTORE_ALT, sizeof(KUCHI_SEQ_RESTORE_ALT) - 1);
         t->alt_active = 0;
     } else {
         write_best_effort(KUCHI_SEQ_RESET, sizeof(KUCHI_SEQ_RESET) - 1);
@@ -161,6 +165,11 @@ int kuchi_plat_query_size(int *cols, int *rows)
     *cols = ws.ws_col > 0 ? ws.ws_col : 80;
     *rows = ws.ws_row > 0 ? ws.ws_row : 24;
     return 0;
+}
+
+int kuchi_plat_vt_active(void)
+{
+    return 1; /* a tty is a VT-style terminal by definition here; TERM refines the color level */
 }
 
 void kuchi_plat_set_tty_path(const char *path)
@@ -298,6 +307,7 @@ void kuchi_plat_close(KuchiTerm *t)
     uninstall_handlers();
     g_term = NULL;
     t->alt_active = 0;
+    t->in_sync = 0;
     release_fds(); /* closes the fd only if Kuchi opened it (controlling-tty mode) */
 }
 /* ---- I/O ---- */

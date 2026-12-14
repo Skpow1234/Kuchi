@@ -70,8 +70,9 @@ its fetched Kuchi with a local checkout using CMake's built-in flag, for example
 Add `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` to stay offline. Personal overrides belong
 in `CMakeUserPresets.json`, which is gitignored.
 
-Release flow from Kuchi's side: tag Kuchi (`v0.1.0` for M0, and so on), then consumers bump
-their own `KUCHI_TAG` and run their integration tests.
+Release flow from Kuchi's side: tag Kuchi (`v0.1.0` for M0, `v0.2.0` for the controlling-tty
+release, `v0.3.0` for M1, `v0.4.0` for M2, `v0.5.0` for M3), then consumers bump their own
+`KUCHI_TAG` and run their integration tests.
 
 The `Foundation/` folder is only a local convenience; nothing in this repo requires it.
 
@@ -82,8 +83,8 @@ There is no upstream, so **there are no fakes** (no `tests/fakes/` directory).
 
 | CTest label | What it contains | Needs a tty? |
 |-------------|------------------|--------------|
-| `unit` | Parser / escape-sequence tests driven by **byte fixtures**: golden byte streams to `KuchiEvent` (arrows, enter, esc, resize sequences), input buffer caps, overlong ESC and paste-storm rejection, capability (color level) inference from fixture values. Fast, deterministic. | No |
-| `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). Implemented so far: `test_pty` (Linux), which runs the demo inside a pseudo-terminal it creates itself (so it needs no tty of its own), sends keys and a resize, and checks alt screen enter/leave, the frame text, and termios restore after q / Esc / Ctrl+C / SIGTERM / SIGHUP / SIGSEGV. Since 0.2.0 also `test_pty_tty` (Linux): runs `tests/helper_open` and `examples/confirm` in a pty that is their **controlling** terminal while their stdin is `/dev/null` or a pipe and their stdout is a file, and checks `kuchi_open_ex` (draws and reads on the pty, stdout untouched, old `kuchi_open` still `NOT_TTY`, no controlling terminal gives `NO_TTY` with nothing drawn, restore on q / `exit()` / SIGTERM / SIGHUP / SIGSEGV, resize, `KUCHI_OPEN_FDS`, `confirm` end to end). Windows has no automated tty test. | Yes (pty tests: no, they make their own) |
+| `unit` | Parser / escape-sequence tests driven by **byte fixtures**: golden byte streams to `KuchiEvent` (arrows, enter, esc, resize sequences), input buffer caps, overlong ESC and paste-storm rejection, capability inference (color level, synchronized-update allow/deny/override) from fixture environments (`test_caps`; the environment is injected, nothing is read from the machine), and the byte framing of `kuchi_present` / `kuchi_cursor_show` with and without sync on a terminal that was never opened, through the internal write hook (`test_present`). Fast, deterministic. | No |
+| `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). Implemented so far: `test_pty` (Linux), which runs the demo inside a pseudo-terminal it creates itself (so it needs no tty of its own), sends keys and a resize, and checks alt screen enter/leave, the frame text, and termios restore after q / Esc / Ctrl+C / SIGTERM / SIGHUP / SIGSEGV. Since 0.2.0 also `test_pty_tty` (Linux): runs `tests/helper_open` and `examples/confirm` in a pty that is their **controlling** terminal while their stdin is `/dev/null` or a pipe and their stdout is a file, and checks `kuchi_open_ex` (draws and reads on the pty, stdout untouched, old `kuchi_open` still `NOT_TTY`, no controlling terminal gives `NO_TTY` with nothing drawn, restore on q / `exit()` / SIGTERM / SIGHUP / SIGSEGV, resize, `KUCHI_OPEN_FDS`, `confirm` end to end). Since 0.3.0 also `test_pty_caps` (Linux; see [below](#capabilities-cursor-and-synchronized-update-030)): color level reported by the demo per environment, synchronized-update markers in the byte stream, cursor restored visible on every exit path. Windows has no automated tty test. | Yes (pty tests: no, they make their own) |
 
 The M2 parser fuzz harness reuses the same byte-in / event-out entry point as the unit tests.
 
@@ -123,6 +124,33 @@ visible for work on another project, mount the parent folder instead
 If the mount is empty, run `podman machine start` first and make sure the repo
 is under a folder shared with the Podman machine (`C:\Users\...` by default).
 
+## Capabilities, cursor and synchronized update (0.3.0)
+
+Three layers, as for the controlling-terminal path:
+
+- `test_caps` and `test_present` (`unit`, no terminal): the environment matrix for color level
+  and sync (`KuchiEnv` fixtures, plus the `kuchi_caps_set_getenv()` hook), the exact bytes of
+  `kuchi_present` (with / without sync, empty, large, binary frames, one write per frame),
+  `kuchi_cursor_show`, the `in_sync` flag lifecycle and argument validation. They capture what
+  the core writes with `kuchi_core_set_write_hook()` on a calloc'd `KuchiTerm`.
+- `test_pty_caps` (`integration`, Linux): runs `examples/hello_alt_screen` and `tests/helper_open`
+  in a pty with a **cleared environment** plus exactly the variables of each scenario (only
+  `ASAN_OPTIONS` / `UBSAN_OPTIONS` / `LSAN_OPTIONS` are kept, so the sanitizer note below still
+  applies), and checks the demo's `color:` / `sync:` line, the sync markers in the byte stream
+  (present / absent, balanced, never nested, a block in flight closed on SIGTERM and `exit()`), and
+  that the last cursor sequence is "show" after `q`, `exit()` without `kuchi_close`, SIGTERM,
+  SIGHUP and SIGSEGV.
+- By hand, from a real terminal, to see what the inference says there (nothing here has been run
+  on a real emulator):
+
+```sh
+build-linux/hello_alt_screen                       # frame shows "color: ...   sync: on|off"
+KUCHI_SYNC=1 build-linux/hello_alt_screen          # force synchronized update on
+KUCHI_COLOR=16 build-linux/hello_alt_screen        # force the 16-color path
+```
+
+User-facing switches: `KUCHI_COLOR=none|16|256|truecolor`, `KUCHI_SYNC=0|1`, `NO_COLOR`.
+
 ## Controlling-terminal path (0.2.0)
 
 `kuchi_open_ex(..., KUCHI_OPEN_CONTROLLING_TTY)` is exercised in three layers:
@@ -152,8 +180,9 @@ Sanitizers: configure with
 and run the integration tests with
 `ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:handle_abort=0:handle_sigfpe=0:handle_sigill=0`:
 Kuchi (by design) does not take over a fatal signal that already has a handler, and AddressSanitizer
-installs its own, so without that setting the SIGSEGV restore scenarios of both pty tests fail
-under ASan (also for 0.1.0's `test_pty`).
+installs its own, so without that setting the SIGSEGV restore scenarios of the pty tests fail
+under ASan (also for 0.1.0's `test_pty`). `test_pty_caps` clears the child's environment but keeps
+the sanitizer variables, so the same setting works for it.
 
 Not covered: the Windows `CONIN$` / `CONOUT$` and `KUCHI_OPEN_FDS` code has been compiled with
 mingw-w64 only (next section) and never run; no real terminal emulator was used for any test.

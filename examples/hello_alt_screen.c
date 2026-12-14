@@ -5,6 +5,11 @@
  * to kuchi_present in one call) and redraws on every key or resize.
  *   arrows move the marker, Enter cycles its colour,
  *   q / Esc / Ctrl+C quit (the terminal is restored either way).
+ *
+ * 0.3.0: the frame reports the detected color level ("color: ...") and whether
+ * kuchi_present wraps frames in a synchronized update ("sync: on|off"; see
+ * docs/support-matrix.md; force with KUCHI_SYNC=0/1, KUCHI_COLOR=none|16|256|truecolor).
+ * The text cursor is hidden while the demo runs and always restored.
  */
 #include <kuchi/kuchi.h>
 
@@ -157,7 +162,12 @@ static void draw(KuchiTerm *t, const char *last, int mx, int my, int color_idx)
              KUCHI_VERSION_MAJOR, KUCHI_VERSION_MINOR, KUCHI_VERSION_PATCH);
     buf_str(&b, line);
     buf_str(&b, "\x1b[0m\x1b[K\r\n\x1b[K\r\n");
-    snprintf(line, sizeof line, "size: %dx%d   color: %s", cols, rows, color_name(lvl));
+    {
+        KuchiCaps caps = {KUCHI_COLOR_NONE, 0};
+        (void)kuchi_caps(t, &caps);
+        snprintf(line, sizeof line, "size: %dx%d   color: %s   sync: %s", cols, rows,
+                 color_name(lvl), caps.sync_update ? "on" : "off");
+    }
     put_text(&b, cols, line, 0);
     snprintf(line, sizeof line, "last: %s", last);
     put_text(&b, cols, line, 0);
@@ -204,6 +214,7 @@ int main(void)
         return 1;
     }
     kuchi_enter_alt(t);
+    kuchi_cursor_show(t, 0); /* the marker is the cursor; kuchi_close() always shows it again */
     draw(t, last, mx, my, color_idx);
 
     for (;;) {
@@ -233,6 +244,7 @@ int main(void)
         draw(t, last, mx, my, color_idx);
     }
 
+    kuchi_cursor_show(t, 1);
     kuchi_leave_alt(t);
     kuchi_close(t);
     printf("hello_alt_screen: done (%d keys)\n", keys);

@@ -5,9 +5,14 @@
 | Milestone | Release tag | Requires (upstream) |
 |-----------|-------------|---------------------|
 | M0 — Proof | v0.1.0 | none |
-| M1 — Caps + present | v0.2.0 | none |
-| M2 — Hardening | v0.3.0 | none |
-| M3 — Optional substrate | v0.4.0 | none |
+| *(not a milestone)* the controlling-tty release, between M0 and M1 | v0.2.0 | none |
+| M1 — Caps + present | v0.3.0 | none |
+| M2 — Hardening | v0.4.0 | none |
+| M3 — Optional substrate | v0.5.0 | none |
+
+`v0.2.0` is **not** a milestone: it is the controlling-terminal release (`kuchi_open_ex`) that
+shipped between M0 and M1; see [How v0.2.0 maps to the milestones](#how-v020-maps-to-the-milestones).
+The remaining tags were renumbered by the project owner when M1 moved to `v0.3.0`.
 
 Dependencies are stated authoritatively in [relations.md](relations.md#requires). All 0.x
 releases may break the API in a minor bump (see [contract.md](contract.md#versioning)).
@@ -36,24 +41,39 @@ open. M0 is not done until the Exit and Verify lines below hold on Windows Termi
 
 **Requires:** none.
 
-### M1 — Caps + present (release: v0.2.0)
+### M1 — Caps + present (release: v0.3.0)
 
 **Goal:** expose terminal capabilities and present frames cleanly.
 
 **Deliverables:**
-- [ ] Color level detection
-- [ ] Cursor show/hide
-- [ ] Synchronized update when supported (`CSI ?2026` or equivalent path)
-- [ ] Document support matrix (WT, conhost, xterm-compatible)
+- [x] Color level detection
+- [x] Cursor show/hide
+- [x] Synchronized update when supported (`CSI ?2026` or equivalent path)
+- [x] Document support matrix (WT, conhost, xterm-compatible)
 
 **Verify:** `ctest -L unit` passes including capability-inference tests; the demo reports the detected color level and uses synchronized update where supported; the support matrix document exists.
 
 **Requires:** none.
 
+**Status (v0.3.0):** the four items are ticked because each has its tests (more than five unit
+tests per feature, plus pty integration tests) and they pass, and the Verify line holds **on the
+POSIX tty backend inside a Linux container**: `ctest -L unit` passes (capability inference
+tables, byte framing of `kuchi_present` with and without sync, cursor sequences, invalid
+arguments) and `examples/hello_alt_screen` reports `color: <level>` and `sync: on|off` for
+controlled `TERM` / `COLORTERM` / `NO_COLOR` / `KUCHI_*` environments inside a pty, with the sync
+markers present or absent in the byte stream and the cursor visible again after a normal exit,
+`exit()` without `kuchi_close`, SIGTERM, SIGHUP and SIGSEGV. **Not verified:** the Windows
+backend runtime (compile-checked with mingw-w64 only, as in 0.1.0 and 0.2.0), and **any real
+terminal emulator** (no Windows Terminal, conhost, xterm, kitty, ... was used). The "demo ... on
+Windows Terminal" part of M0's Exit criterion therefore still stands open, and the support
+matrix states per cell what is "reported" rather than tested
+([support-matrix.md](support-matrix.md)). Items still open from M0: "Draw a static frame
+without obvious tear" (nobody has looked at a real terminal; synchronized update is the
+mechanism that is meant to help there, but its effect is unobserved).
+
 #### How v0.2.0 maps to the milestones
 
-The tag table above (and the tag scheme in [contract.md](contract.md#versioning)) assigns
-`v0.2.0` to M1. The v0.2.0 release is **not** M1: it ships one additive feature that was not
+The tag `v0.2.0` is **not** a milestone release. It shipped one additive feature that was not
 an M1 deliverable, motivated by a consumer need (a tool must run under `x=$(tool)`,
 `cmd | tool` and `tool > file`):
 
@@ -62,21 +82,15 @@ an M1 deliverable, motivated by a consumer need (a tool must run under `x=$(tool
   tests for them (details: [contract.md](contract.md#decisions-for-v020)). Plus the trivially
   related version bump and docs.
 
-What remains of M1 (all four deliverables stay **unchecked**):
-
-- [ ] Color level detection: only the basic environment inference from 0.1.0 exists. In
-  0.2.0 it is reported for the terminal that was actually opened, but there is still no
-  capability matrix, no terminfo and no query of the terminal.
-- [ ] Cursor show/hide: not started (frames can still emit the raw sequences).
-- [ ] Synchronized update (`CSI ?2026`): not started.
-- [ ] Support matrix document (WT, conhost, xterm-compatible): not started.
-
-So the tag is `v0.2.0` by sequence of releases, but M1 is still open; whether its remainder
-ships under a later tag (moving M2 / M3) is an open owner decision
-([contract.md](contract.md#open-items), item 7). The Windows side of the new feature has
-not run on Windows; the same "never run" caveat as M0 applies.
-
-### M2 — Hardening (release: v0.3.0)
+The earlier tag table mapped `v0.2.0` to M1 although none of the four M1 deliverables had
+shipped. **Decision (project owner): the rest of M1 ships as `v0.3.0`**,
+so Kuchi's own tags were renumbered: M1 = `v0.3.0`, M2 (Hardening) = `v0.4.0`, M3 (Optional
+substrate) = `v0.5.0`, and `v0.2.0` is recorded as "the controlling-tty release (between M0 and
+M1)". This resolves [contract.md](contract.md#open-items) item 7. The `v0.2.0` tag itself is
+unchanged; only what it means in the milestone table changed. Other Foundation repos that
+assumed "Kuchi M2 = v0.3.0 / M3 = v0.4.0" need updating on their side (they are not edited
+from this repo).
+### M2 — Hardening (release: v0.4.0)
 
 **Goal:** make input handling and teardown robust against hostile input and abnormal exit.
 
@@ -90,7 +104,7 @@ not run on Windows; the same "never run" caveat as M0 applies.
 
 **Requires:** none.
 
-### M3 — Optional substrate (release: v0.4.0)
+### M3 — Optional substrate (release: v0.5.0)
 
 **Goal:** decide, with evidence, whether a termbox2 substrate is warranted behind `kuchi_*`.
 

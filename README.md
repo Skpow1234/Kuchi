@@ -24,8 +24,23 @@ answer=$(build/confirm "Delete everything?")   # prompt on the terminal, "yes"/"
 Details: [docs/contract.md](docs/contract.md#decisions-for-v020). The Windows path has only been
 compile-checked (never run on Windows).
 
-## Documentation
-All project documentation lives in [`docs/`](docs/).
+## Capabilities, cursor and synchronized update (0.3.0)
+
+```c
+KuchiCaps caps;
+kuchi_caps(t, &caps);              /* caps.color: none/16/256/truecolor; caps.sync_update: 0/1 */
+kuchi_cursor_show(t, 0);           /* hide the text cursor; always shown again on close/exit/signal */
+kuchi_present(t, frame, len);      /* wrapped in CSI ?2026 h/l only where sync is known to work */
+```
+
+Both answers are inferred once, from the environment, for the terminal that was actually opened
+(no terminal queries). Overrides: `KUCHI_COLOR=none|16|256|truecolor`, `KUCHI_SYNC=0|1`,
+`NO_COLOR`. Unknown terminals get no synchronized update. What is known about which terminal
+does what, and how much of it is only "reported" rather than tested:
+[docs/support-matrix.md](docs/support-matrix.md). As before, the Windows backend is only
+compile-checked and no real terminal emulator was used for any test.
+
+## DocumentationAll project documentation lives in [`docs/`](docs/).
 
 | Doc | What it covers |
 |-----|----------------|
@@ -34,7 +49,8 @@ All project documentation lives in [`docs/`](docs/).
 | [docs/relations.md](docs/relations.md) | Requires table, place in the stack and relation to other packages |
 | [docs/contract.md](docs/contract.md) | Public headers, versioning, API stability |
 | [docs/tech-stack.md](docs/tech-stack.md) | Language (C17), build, platform and library choices |
-| [docs/milestones.md](docs/milestones.md) | Milestones M0-M3 and success metrics |
+| [docs/milestones.md](docs/milestones.md) | Milestones M0-M3 (tags v0.1.0, v0.3.0, v0.4.0, v0.5.0; v0.2.0 is the controlling-tty release) and success metrics |
+| [docs/support-matrix.md](docs/support-matrix.md) | Terminal support matrix and the capability inference rules (M1), with evidence levels |
 | [docs/security.md](docs/security.md) | Security considerations and threat notes |
 | [docs/development.md](docs/development.md) | Build, test and run locally (Podman and native gcc/MSVC), standalone mode |
 

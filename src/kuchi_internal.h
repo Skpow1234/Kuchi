@@ -16,11 +16,20 @@
 #define KUCHI_SEQ_HOME        "\x1b[H"
 /* Written on restore: reset SGR, show cursor (a frame may have hidden it). */
 #define KUCHI_SEQ_RESET       "\x1b[0m\x1b[?25h"
+#define KUCHI_SEQ_CURSOR_SHOW "\x1b[?25h"
+#define KUCHI_SEQ_CURSOR_HIDE "\x1b[?25l"
+/* Synchronized update (CSI ?2026): begin / end of one atomic frame. */
+#define KUCHI_SEQ_SYNC_BEGIN  "\x1b[?2026h"
+#define KUCHI_SEQ_SYNC_END    "\x1b[?2026l"
+/* Restore when the alt screen is active: the cursor is made visible again AFTER leaving it,
+ * so it does not matter whether a terminal ties DECTCEM to the screen. */
+#define KUCHI_SEQ_RESTORE_ALT KUCHI_SEQ_RESET KUCHI_SEQ_ALT_LEAVE KUCHI_SEQ_CURSOR_SHOW
 
 struct KuchiTerm {
     int                  cols, rows;
-    KuchiColorLevel      color;
+    KuchiCaps            caps;          /* color level + sync support, set at open */
     volatile sig_atomic_t alt_active;   /* read by async restore paths */
+    volatile sig_atomic_t in_sync;      /* a sync block may be open: restore must close it */
     int                  resize_pending;
     int64_t              last_byte_ms;  /* when the last input byte arrived */
 
@@ -36,12 +45,61 @@ struct KuchiTerm {
 
 /* ---- capability inference (kuchi_caps.c) ---- */
 
-/* Pure: any argument may be NULL. */
+/* The environment as seen by the inference: every field may be NULL (= unset). Tests fill it
+ * with fixture values; kuchi_caps_env_read() fills it from the real environment (or from the
+ * hook installed with kuchi_caps_set_getenv()). The pointers are borrowed. */
+typedef struct KuchiEnv {
+    const char *no_color;        /* NO_COLOR */
+    const char *term;            /* TERM */
+    const char *colorterm;       /* COLORTERM */
+    const char *term_program;    /* TERM_PROGRAM */
+    const char *wt_session;      /* WT_SESSION (Windows Terminal) */
+    const char *kitty_window_id; /* KITTY_WINDOW_ID */
+    const char *tmux;            /* TMUX */
+    const char *sty;             /* STY (GNU screen) */
+    const char *kuchi_color;     /* KUCHI_COLOR override */
+    const char *kuchi_sync;      /* KUCHI_SYNC override */
+    int         is_windows;      /* the Windows backend is in use */
+    int         win_vt;          /* Windows: VT output processing is enabled on the console */
+} KuchiEnv;
+
+/* Why kuchi_caps_infer_sync() decided what it decided (for tests and docs). */
+typedef enum {
+    KUCHI_SYNC_UNKNOWN = 0,   /* off: terminal not recognised (safe default) */
+    KUCHI_SYNC_DENIED,        /* off: deny-list (dumb, linux, multiplexer, Apple Terminal) */
+    KUCHI_SYNC_ALLOWED,       /* on: allow-list */
+    KUCHI_SYNC_FORCED_ON,     /* on: KUCHI_SYNC=1 */
+    KUCHI_SYNC_FORCED_OFF     /* off: KUCHI_SYNC=0 */
+} KuchiSyncWhy;
+
+/* Pure functions of a KuchiEnv. */
+KuchiColorLevel kuchi_caps_infer_color_env(const KuchiEnv *e);
+int             kuchi_caps_infer_sync(const KuchiEnv *e, KuchiSyncWhy *why); /* why may be NULL */
+void            kuchi_caps_infer(const KuchiEnv *e, KuchiCaps *out);
+
+/* Reads the environment (through the getenv hook) into *e. win_vt: Windows VT-mode result
+ * (kuchi_plat_vt_active()); pass 1 on POSIX. */
+void kuchi_caps_env_read(KuchiEnv *e, int win_vt);
+
+/* Test seam (not public): replace getenv() for kuchi_caps_env_read(); NULL restores it. */
+typedef const char *(*KuchiGetenvFn)(const char *name);
+void kuchi_caps_set_getenv(KuchiGetenvFn fn);
+
+/* M0 compatibility wrappers (kept; tests use the first one). Pure: any argument may be NULL. */
 KuchiColorLevel kuchi_caps_infer_color(const char *no_color, const char *term,
                                        const char *colorterm, const char *wt_session,
                                        int is_windows);
-/* Reads the environment and calls kuchi_caps_infer_color(). */
+/* Reads the environment and infers the color level (VT assumed on). */
 KuchiColorLevel kuchi_caps_detect_color(void);
+
+/* ---- output seam (kuchi_core.c) ----
+ * Every byte the core writes to the terminal goes through kuchi_core_write(), which calls
+ * kuchi_plat_write() unless a hook is installed. Unit tests install a capturing hook and
+ * drive kuchi_present() / kuchi_cursor_show() / kuchi_enter_alt() on a KuchiTerm that was
+ * never opened (e.g. a calloc'd one), with no terminal. Not public API. */
+typedef int (*KuchiWriteHook)(const char *buf, size_t len);
+void kuchi_core_set_write_hook(KuchiWriteHook hook); /* NULL restores the platform write */
+int  kuchi_core_write(const char *buf, size_t len);
 
 /* ---- platform backend (kuchi_posix_tty.c / kuchi_win_vt.c) ----
  * Only one terminal is open at a time; backends keep their state in statics so
@@ -61,6 +119,9 @@ int     kuchi_plat_write(const char *buf, size_t len);
  * 0 on timeout (or when t->resize_pending was set), <0 on error / input closed. */
 int     kuchi_plat_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms);
 int     kuchi_plat_query_size(int *cols, int *rows); /* 0 on success */
+/* Nonzero when the opened terminal interprets VT sequences (POSIX: always; Windows: the
+ * console has ENABLE_VIRTUAL_TERMINAL_PROCESSING on, which kuchi_plat_open() requires). */
+int     kuchi_plat_vt_active(void);
 int64_t kuchi_plat_now_ms(void);                     /* monotonic */
 
 #ifndef _WIN32

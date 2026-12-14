@@ -13,6 +13,7 @@ endfunction()
 kuchi_add_unit_test(test_input)
 kuchi_add_unit_test(test_caps)
 kuchi_add_unit_test(test_open)
+kuchi_add_unit_test(test_present)
 kuchi_add_unit_test(test_core)
 target_compile_definitions(test_core PRIVATE
   KUCHI_EXPECT_MAJOR=${PROJECT_VERSION_MAJOR}
@@ -38,6 +39,8 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND TARGET confirm)
   add_executable(helper_open helper_open.c)
   target_link_libraries(helper_open PRIVATE kuchi)
+  # The helper pokes KuchiTerm::in_sync (keys 's' / 'S') to simulate a frame in flight.
+  target_include_directories(helper_open PRIVATE ${PROJECT_SOURCE_DIR}/src)
   kuchi_configure_target(helper_open)
 
   add_executable(test_pty_tty test_pty_tty.c)
@@ -53,4 +56,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND TARGET co
   add_dependencies(test_pty_tty helper_open confirm)
   add_test(NAME test_pty_tty COMMAND test_pty_tty $<TARGET_FILE:helper_open> $<TARGET_FILE:confirm>)
   set_tests_properties(test_pty_tty PROPERTIES LABELS integration TIMEOUT 180)
+
+  # 0.3.0 capabilities in a pty with a controlled (cleared) environment: color level reported
+  # by the demo, synchronized-update markers in the byte stream, cursor restore on every exit.
+  add_executable(test_pty_caps test_pty_caps.c)
+  kuchi_configure_target(test_pty_caps)
+  if(KUCHI_UTIL_LIBRARY)
+    target_link_libraries(test_pty_caps PRIVATE ${KUCHI_UTIL_LIBRARY})
+  endif()
+  add_dependencies(test_pty_caps helper_open hello_alt_screen)
+  add_test(NAME test_pty_caps
+           COMMAND test_pty_caps $<TARGET_FILE:hello_alt_screen> $<TARGET_FILE:helper_open>)
+  set_tests_properties(test_pty_caps PROPERTIES LABELS integration TIMEOUT 240)
 endif()

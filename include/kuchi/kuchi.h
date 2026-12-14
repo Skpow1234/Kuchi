@@ -12,6 +12,11 @@
  *
  * v0.2.0 adds kuchi_open_ex(): open the controlling terminal (or caller-given fds)
  * instead of stdin/stdout, so Kuchi works when those are pipes or files.
+ *
+ * v0.3.0 adds capabilities and cleaner presenting (all additive): kuchi_caps() (color level
+ * and synchronized-update support, inferred from the environment of the terminal that was
+ * actually opened), kuchi_cursor_show(), and synchronized update (CSI ?2026 h / l) around
+ * kuchi_present() frames when the terminal is known to support it.
  */
 #ifndef KUCHI_KUCHI_H
 #define KUCHI_KUCHI_H
@@ -25,7 +30,7 @@ extern "C" {
 
 /* Keep in sync with project(Kuchi VERSION ...) in CMakeLists.txt (checked at configure time). */
 #define KUCHI_VERSION_MAJOR 0
-#define KUCHI_VERSION_MINOR 2
+#define KUCHI_VERSION_MINOR 3
 #define KUCHI_VERSION_PATCH 0
 
 /* Result codes: 0 on success, negative on failure. Names are provisional (experimental).
@@ -153,8 +158,54 @@ void kuchi_close(KuchiTerm *t);
 int  kuchi_enter_alt(KuchiTerm *t);
 int  kuchi_leave_alt(KuchiTerm *t);
 
+/*
+ * Color level of the opened terminal (NONE for t == NULL). Inferred once, at open time, from
+ * the environment (no terminal query is ever sent). Rules, in priority order:
+ *   1. KUCHI_COLOR = none|0|off, 16, 256, truecolor|24bit  (explicit override; case-insensitive,
+ *      anything else is ignored)
+ *   2. NO_COLOR non-empty                       -> NONE   (https://no-color.org)
+ *   3. Windows and VT output processing is off  -> NONE
+ *   4. TERM = dumb                              -> NONE
+ *   5. COLORTERM contains "truecolor" / "24bit" -> TRUE
+ *   6. outside tmux/screen only: WT_SESSION set (Windows Terminal), or TERM_PROGRAM
+ *      iTerm.app / WezTerm / ghostty / vscode   -> TRUE; TERM_PROGRAM Apple_Terminal -> at
+ *      least 256
+ *   7. TERM: *-direct, *truecolor, xterm-kitty, xterm-ghostty, wezterm, alacritty, foot -> TRUE;
+ *      *256color -> 256; unset: Windows 256, elsewhere NONE; anything else -> 16
+ * Details and rationale: docs/contract.md and docs/support-matrix.md.
+ */
 KuchiColorLevel kuchi_color_level(const KuchiTerm *t);
 void kuchi_size(const KuchiTerm *t, int *cols, int *rows);
+
+/*
+ * (0.3.0) Capabilities of the opened terminal, inferred at open time without querying the
+ * terminal. kuchi_caps() fills the whole struct.
+ *   color        same value as kuchi_color_level().
+ *   sync_update  nonzero when kuchi_present() wraps every frame in CSI ?2026 h ... CSI ?2026 l
+ *                (synchronized update). Decided from an allow-list of terminals known to
+ *                support it (kitty, WezTerm, iTerm2, Alacritty, foot, Ghostty, contour,
+ *                Windows Terminal), a deny-list (dumb, Linux console, tmux/screen, Apple
+ *                Terminal) and the override KUCHI_SYNC=1 (force on) / KUCHI_SYNC=0 (force off).
+ *                Unknown terminals get no synchronized update.
+ * Returns KUCHI_OK, or KUCHI_ERR_ARG if t or out is NULL (then *out is untouched).
+ */
+typedef struct KuchiCaps KuchiCaps;
+struct KuchiCaps {
+    KuchiColorLevel color;
+    int             sync_update;
+};
+
+int  kuchi_caps(const KuchiTerm *t, KuchiCaps *out);
+
+/*
+ * (0.3.0) Show (visible != 0, ESC[?25h) or hide (visible == 0, ESC[?25l) the text cursor.
+ * Written every time it is called (no state shortcut). The cursor is VISIBLE after
+ * kuchi_open(), and Kuchi ALWAYS makes it visible again when the terminal is restored:
+ * kuchi_close(), the atexit hook and the fatal-signal / console-control paths all write
+ * ESC[?25h, whether or not it was hidden. Returns KUCHI_OK, KUCHI_ERR_ARG (t == NULL) or
+ * KUCHI_ERR_IO.
+ */
+int  kuchi_cursor_show(KuchiTerm *t, int visible);
 
 /*
  * Wait up to timeout_ms (negative = forever, 0 = do not block) for one event.
@@ -166,6 +217,12 @@ int  kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms);
  * Write `frame` (len bytes, UTF-8 containing ANSI/VT sequences) verbatim to the
  * terminal, preceded by cursor-home, as a single write. The string is neither
  * parsed nor validated nor diffed. Kuchi does not retain the pointer.
+ *
+ * (0.3.0) When kuchi_caps().sync_update is nonzero the single write is
+ *   ESC[?2026h ESC[H <frame> ESC[?2026l
+ * so the terminal shows the frame at once. Otherwise the bytes are exactly those of 0.2.0.
+ * Kuchi never leaves the terminal inside the block: kuchi_close(), the atexit hook and the
+ * signal / console-control paths write ESC[?2026l if a frame was in flight.
  */
 int  kuchi_present(KuchiTerm *t, const char *frame, size_t len);
 

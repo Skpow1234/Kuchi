@@ -2,8 +2,8 @@
 
 What Kuchi offers to anyone who consumes it by tag. Derived from the "Suggested
 layout" and "API sketch" in [architecture.md](architecture.md); the few additions made
-for v0.1.0 and v0.2.0 are listed under [Decisions for v0.1.0](#decisions-for-v010) and
-[Decisions for v0.2.0](#decisions-for-v020).
+for v0.1.0, v0.2.0 and v0.3.0 are listed under [Decisions for v0.1.0](#decisions-for-v010),
+[Decisions for v0.2.0](#decisions-for-v020) and [Decisions for v0.3.0](#decisions-for-v030).
 
 ## Public headers
 
@@ -19,10 +19,13 @@ never Win32 or POSIX tty headers on Kuchi's behalf.
 
 ## Versioning
 
-- **Tag scheme** (same in every Foundation repo): M0 → `v0.1.0`, M1 → `v0.2.0`,
-  M2 → `v0.3.0`, M3 → `v0.4.0`. See [milestones.md](milestones.md). (`v0.2.0` was cut for
-  the controlling-terminal feature and does not complete M1; see
-  [milestones.md](milestones.md#how-v020-maps-to-the-milestones).)
+- **Tag scheme** (Foundation repos use `v0.N.0` per milestone; Kuchi's own numbering is
+  shifted by one after `v0.1.0`): M0 → `v0.1.0`, **controlling-terminal release → `v0.2.0`
+  (between M0 and M1, not a milestone)**, M1 → `v0.3.0`, M2 → `v0.4.0`, M3 → `v0.5.0`. See
+  [milestones.md](milestones.md). `v0.2.0` was cut for `kuchi_open_ex` and the rest of M1
+  followed as `v0.3.0` (owner decision; see
+  [milestones.md](milestones.md#how-v020-maps-to-the-milestones) and Open items, item 7).
+  Consumers that depend on Kuchi's hardening (M2) need `v0.4.0` or newer, not `v0.3.0`.
 - **0.x policy:** all releases before `v1.0.0` are 0.x; a minor bump MAY break the API.
 - **v1.0.0** = the success metrics in [milestones.md](milestones.md) are met and this
   contract is declared stable.
@@ -47,11 +50,13 @@ obviously core and is expected to settle first, but it is still `experimental` u
 | Lifecycle: `kuchi_open`, `kuchi_close`, `KuchiTerm` | experimental (core) | `kuchi_close` always restores console/tty state. `kuchi_open` is unchanged since 0.1.0. |
 | Open options (0.2.0): `kuchi_open_ex`, `KuchiOpenOptions`, `KUCHI_OPEN_CONTROLLING_TTY`, `KUCHI_OPEN_FDS`, `KUCHI_ERR_NO_TTY` | experimental | Additive: use the controlling terminal (or caller-given fds) when stdin/stdout are not terminals. See [Decisions for v0.2.0](#decisions-for-v020). |
 | Alt screen: `kuchi_enter_alt`, `kuchi_leave_alt` | experimental (core) | Nest-safe restore (idempotent: see Decisions). |
-| Capabilities: `KuchiColorLevel`, `kuchi_color_level`, `kuchi_size` | experimental | Upper layers read capability flags; they never open consoles. |
+| Capabilities: `KuchiColorLevel`, `kuchi_color_level`, `kuchi_size` | experimental | Upper layers read capability flags; they never open consoles. Since 0.3.0 the color level follows the documented inference rules (see [Decisions for v0.3.0](#decisions-for-v030)); the enum and signatures are unchanged. |
+| Capabilities (0.3.0): `KuchiCaps`, `kuchi_caps` | experimental | Additive: color level plus `sync_update`, inferred at open time from the environment of the opened terminal. The struct may gain fields in a 0.x minor. |
+| Cursor (0.3.0): `kuchi_cursor_show` | experimental | Additive: show/hide the text cursor; always shown again on every restore path. |
 | Events: `KuchiEvent`, `kuchi_poll` | experimental | 0.1.0 shape is key + resize; the shape is not final (mouse etc.); see Open items. |
-| Present: `kuchi_present` | experimental | **Accepted for 0.1.0** as an ANSI string buffer: `kuchi_present(t, const char *frame, size_t len)` writes the UTF-8 string verbatim after cursor-home. Still experimental. |
+| Present: `kuchi_present` | experimental | **Accepted for 0.1.0** as an ANSI string buffer: `kuchi_present(t, const char *frame, size_t len)` writes the UTF-8 string verbatim after cursor-home. Since 0.3.0 the single write is wrapped in `CSI ?2026 h` / `l` when `kuchi_caps().sync_update` is set; otherwise the bytes are those of 0.2.0. Still experimental. |
 | Errors: `KuchiError`, `kuchi_strerror` | experimental | Added in 0.1.0; names are provisional. |
-| Cursor show/hide/move | experimental | In scope ([overview.md](overview.md)) but not in the current sketch; names TBD. |
+| Cursor move / shape | experimental (not implemented) | In scope ([overview.md](overview.md)) but not in the sketch; frames can still contain the raw sequences (cursor show/hide is covered above). Names TBD. |
 | Backends (`kuchi_win_vt`, `kuchi_posix_tty`), parser, caps detection internals | internal | Not part of the contract. |
 
 ---
@@ -88,10 +93,13 @@ obviously core and is expected to settle first, but it is still `experimental` u
 |---------------|----------|
 | `v0.1.0` (M0) | none (see [relations.md](relations.md#requires)) |
 | `v0.2.0` (controlling terminal; see [milestones.md](milestones.md#how-v020-maps-to-the-milestones)) | none. **Source-compatible with `v0.1.0`**: `kuchi_open` keeps its signature and behavior; everything new is additive (one function, one struct, two flag macros, one appended error code `-7`), so code written against 0.1.0 recompiles unchanged. |
+| `v0.3.0` (M1: caps + present; see [support-matrix.md](support-matrix.md)) | none. **Source-compatible with `v0.2.0` and `v0.1.0`**: `kuchi_open` / `kuchi_open_ex` are unchanged; everything new is additive (one struct and function `kuchi_caps`, one function `kuchi_cursor_show`). Behavior differences to be aware of: `kuchi_present` adds the sync markers on terminals that are on the allow-list or with `KUCHI_SYNC=1` (a consumer that compares frame bytes sees them), and the color level inference changed in corner cases (`TERM=dumb` now beats `COLORTERM`; tmux/screen ignore the outer terminal's identity variables; more `TERM` / `TERM_PROGRAM` names give truecolor). |
 
 Kuchi has no upstream, so there is no compatibility matrix to maintain. Released
 versions and their breaking changes are listed in [CHANGELOG.md](../CHANGELOG.md). A consumer
-that must work under `$(...)`, pipes or redirected output needs `v0.2.0` or newer.
+that must work under `$(...)`, pipes or redirected output needs `v0.2.0` or newer; one that
+wants the capability query, cursor show/hide or synchronized update needs `v0.3.0` or newer; one
+that needs the M2 hardening needs `v0.4.0` or newer (not yet released).
 
 ---
 
@@ -199,7 +207,7 @@ int kuchi_open_ex(KuchiTerm **out, const KuchiOpenOptions *opts);
   they are CRT fds converted with `_get_osfhandle`. This is the "explicit fds" variant from
   the 0.2.0 plan; it costs ~15 lines because the backend now goes through two descriptors
   instead of hard-coded 0/1.
-- **Capability detection.** Color level still comes from `NO_COLOR`, `COLORTERM`,
+- **Capability detection.** *(Superseded by the 0.3.0 rules: see [Decisions for v0.3.0](#decisions-for-v030); the principle below still holds.)* Color level still comes from `NO_COLOR`, `COLORTERM`,
   `WT_SESSION` and `TERM` (the environment describes the user's terminal, which is the
   controlling terminal), never from whether stdout is a terminal. Whether the terminal exists
   is decided by the `isatty` / `GetConsoleMode` check on the descriptor that is
@@ -209,6 +217,82 @@ int kuchi_open_ex(KuchiTerm **out, const KuchiOpenOptions *opts);
   compile-checked with mingw-w64 only and has never run on Windows.
 - **Not changed:** one terminal per process, events (key + resize), `kuchi_present`
   semantics, alt screen, restore guarantee, `kuchi_strerror` texts of existing codes.
+
+---
+
+## Decisions for v0.3.0
+
+Made while implementing M1 (caps + present); all stay `experimental`. Everything is additive:
+`kuchi_open`, `kuchi_open_ex`, their flags and every existing signature are unchanged.
+
+```c
+typedef struct KuchiCaps KuchiCaps;
+struct KuchiCaps { KuchiColorLevel color; int sync_update; };
+int kuchi_caps(const KuchiTerm *t, KuchiCaps *out);       /* KUCHI_ERR_ARG on NULL */
+int kuchi_cursor_show(KuchiTerm *t, int visible);         /* visible != 0: ESC[?25h, 0: ESC[?25l */
+```
+
+- **One capability query.** `kuchi_caps()` returns the whole struct; `kuchi_color_level()` stays
+  and returns the same `color`. Capabilities are inferred **once, at open time, after** the
+  terminal was verified and put into VT mode, so they are only ever reported for the terminal
+  that was actually opened (the 0.2.0 rule is kept: never from whether stdout is a tty).
+- **No terminal queries, no terminfo.** The inference is a pure function of environment
+  variables (and, on Windows, whether VT output processing is on): nothing is sent to the
+  terminal and nothing is waited for. Rationale: a reply (DA1, `DECRQM`, XTGETTCAP) can arrive
+  late, interleave with user input, or never come; Kuchi must not add a blocking or racy step to
+  `kuchi_open`. The cost is that capabilities are only as good as the environment.
+- **Color level rules** (priority order; the authoritative table with rationale is in
+  [support-matrix.md](support-matrix.md), the
+  code in `src/kuchi_caps.c`, the summary in the header):
+  1. `KUCHI_COLOR` (`none`/`0`/`off`, `16`, `256`, `truecolor`/`24bit`, case-insensitive) is an
+     explicit override and beats everything, including `NO_COLOR` (it is the more specific, user
+     chosen setting); unrecognised values are ignored;
+  2. `NO_COLOR` non-empty means none; 3. Windows without VT output processing means none;
+  4. `TERM=dumb` means none, **even when `COLORTERM` says otherwise** (a change from 0.2.0);
+  5. `COLORTERM` containing `truecolor`/`24bit` means truecolor;
+  6. outside tmux/screen: `WT_SESSION`, or `TERM_PROGRAM` = `iTerm.app`, `WezTerm`, `ghostty`,
+     `vscode` mean truecolor; `Apple_Terminal` means at least 256;
+  7. `TERM`: `*-direct`, `*truecolor`, `xterm-kitty`, `xterm-ghostty`, `wezterm`, `alacritty`,
+     `foot`, `foot-extra` mean truecolor; `*256color` means 256; unset means 256 on Windows and
+     none elsewhere; anything else means 16.
+  Inside tmux/screen (`TMUX` / `STY` set, or `TERM` starting with `screen` / `tmux`) the
+  outer-terminal identity variables of rule 6 (and `KITTY_WINDOW_ID`) are ignored.
+- **Cursor.** `kuchi_cursor_show(t, visible)` writes `ESC[?25h` / `ESC[?25l` on every call
+  (no remembered state, so a terminal that was changed by a frame stays correct). The cursor is
+  **visible after open**: the earlier docs never said it should be hidden while the application
+  runs, and hiding it is a policy choice that belongs to the application (the demo hides it).
+  **It is always made visible again**: `kuchi_close()`, the `atexit` hook, the fatal-signal
+  handlers (POSIX) and the console-control handler / exception filter (Windows) all write
+  `ESC[?25h`, whether or not it was hidden, and when the alt screen is active it is written
+  again after `ESC[?1049l`. Cursor move/shape are **not** part of 0.3.0.
+- **Synchronized update.** When `KuchiCaps.sync_update` is nonzero, `kuchi_present` writes one
+  buffer `ESC[?2026h ESC[H <frame> ESC[?2026l`. Decision logic, no queries:
+  `KUCHI_SYNC=1` forces on and `KUCHI_SYNC=0` forces off (only exactly these two values count);
+  otherwise a **deny-list** (`TERM=dumb`, `TERM` starting with `linux`, inside tmux/screen,
+  `TERM_PROGRAM=Apple_Terminal`) turns it off; otherwise an **allow-list** of terminals reported
+  to support it (Windows Terminal via `WT_SESSION`; kitty; WezTerm; iTerm2; Alacritty; foot;
+  Ghostty; contour) turns it on; **everything else is off** (safe default: an unknown terminal
+  gets exactly the 0.2.0 bytes). There is no open flag; the environment variable is the opt
+  in/out in 0.3.0 (see Open items). The list is documented per terminal, with the evidence
+  level, in [support-matrix.md](support-matrix.md).
+- **Never left inside a sync block.** Begin, home, frame and end are one `write`; the in-flight
+  state is recorded before the write (`KuchiTerm::in_sync`, `volatile sig_atomic_t`) and
+  cleared after a successful one (it stays set after a failed write). `kuchi_close()`, the
+  `atexit` hook and the signal / console-control paths write `ESC[?2026l` **first** when it is
+  set, before the reset and the alt-screen leave. Limit: Kuchi can only end a block it started;
+  a caller whose own frame text contains `ESC[?2026h` is responsible for it (see
+  [security.md](security.md)).
+- **Unchanged:** the open functions and flags, error codes and `kuchi_strerror` texts, events,
+  alt screen semantics, one terminal per process, the bytes `kuchi_present` writes on
+  terminals without sync, and the restore guarantee (the alt-screen restore string only gained
+  a trailing `ESC[?25h`).
+- **Windows.** Both backends implement the same restore sequences (sync end, cursor show) and
+  the Windows backend reports whether VT output processing is enabled (`kuchi_plat_vt_active`,
+  an internal function) for the color rules. Compile-checked with mingw-w64 only; never run
+  on Windows.
+- **Internal seams (not public API):** `kuchi_caps_set_getenv()` (replace `getenv` for the
+  inference), `kuchi_core_set_write_hook()` (capture every byte the core writes, so unit tests
+  can drive `kuchi_present` / `kuchi_cursor_show` on a terminal that was never opened).
 
 ---
 
@@ -237,18 +321,36 @@ Contract-level questions that are **not decided** (resolved ones stay listed, ma
    could be added later behind a different entry point.
 3. **`KuchiEvent` shape.** 0.1.0 ships key and resize events (fields listed under
    Decisions). Mouse, bracketed paste and "tick" events are not fixed and not implemented.
-4. **Cursor API.** Show/hide/move are in scope but absent from the sketch and from 0.1.0
-   (M1); names and signatures are not fixed.
+4. **Cursor API.** *Partly resolved in 0.3.0:* show/hide is `kuchi_cursor_show(t, visible)`
+   (see [Decisions for v0.3.0](#decisions-for-v030)). Cursor **move** and **shape** are still
+   absent; names and signatures are not fixed. Whether the cursor should be hidden by default
+   while the application is active is not decided (0.3.0: visible by default, always restored).
 5. **Error code values** for `int`-returning functions. 0.1.0 has provisional symbolic
    names (`KUCHI_ERR_*`, negative); the numeric values and names are not frozen.
 6. **termbox2 substrate (M3).** Whether it is evaluated behind `kuchi_*`, and if so
    whether it becomes an optional target, is undecided; nothing is fetched today.
-7. **M1 remainder vs the v0.2.0 tag.** [milestones.md](milestones.md) maps M1 to `v0.2.0`,
-   but 0.2.0 ships only the controlling-terminal feature; the four M1 deliverables are all
-   still open. Whether they ship in a later 0.2.x/0.3.0 (shifting M2 and M3 tags) is **not
-   decided**; owner decision.
+7. **M1 remainder vs the v0.2.0 tag.** **Resolved (decided by the project owner, 2026-12-14):**
+   `v0.2.0` stays "the controlling-terminal release (between M0 and M1)" and the four M1
+   deliverables ship as `v0.3.0`; Kuchi's own tags are M1 = `v0.3.0`, M2 = `v0.4.0`,
+   M3 = `v0.5.0` (see [milestones.md](milestones.md#how-v020-maps-to-the-milestones) and
+   [Versioning](#versioning)). Repos that wrote "Kuchi M2 = v0.3.0" must update their pins.
 8. **Background jobs (`SIGTTOU` / `SIGTTIN`).** A tool started in the background that opens
    `/dev/tty` stops when it changes modes. Whether `kuchi_open_ex` should check
    `tcgetpgrp()` and fail instead (new error code) is **not decided**; 0.2.0 leaves the OS behavior.
 9. **Windows runtime of the controlling-terminal path** is unverified (compile-check only);
    it needs a run on Windows Terminal and conhost with redirected stdin/stdout.
+10. **Synchronized-update list maintenance.** The allow-list is "reported", not verified against
+    vendor documentation or real terminals, and versions differ (support-matrix.md). Whether to
+    keep an in-code list at all, add a programmatic opt in/out (an open flag or setter; 0.3.0
+    only has `KUCHI_SYNC=0/1`), or probe with `DECRQM ?2026` where the terminal answers is **not
+    decided**. A wrong entry costs at worst a non-atomic frame on a terminal that ignores the
+    sequence (reported behavior of unknown private modes; unverified here).
+11. **Capability struct growth.** `KuchiCaps` has two fields; more (cursor shape, bracketed
+    paste, mouse, Unicode width policy) are plausible. There is no ABI promise, so fields may
+    be added in a 0.x minor; whether it should carry a size/version field is undecided.
+12. **Real-terminal and Windows verification of M1** (Windows Terminal, conhost, xterm,
+    kitty, ...): nothing was run on a real emulator and the Windows backend never ran. The
+    support matrix lists each claim as reported/unknown until someone does.
+13. **Color inference corner cases** that need a decision with evidence: conhost reported as
+    256 (conservative, though newer consoles do 24-bit); `TERM_PROGRAM=vscode` as truecolor;
+    mintty / Cygwin / MSYS ptys on Windows; `COLORTERM` values other than `truecolor`/`24bit`.

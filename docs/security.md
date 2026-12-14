@@ -8,6 +8,31 @@
 - Restoring `ENABLE_VIRTUAL_TERMINAL_PROCESSING` / termios is part of the contract.
 - `kuchi_present` writes the caller's string verbatim and does not sanitize it: untrusted text (file names, remote output) placed in a frame can inject escape sequences, so callers must strip or escape control bytes first.
 
+## Capabilities, cursor and synchronized update (0.3.0)
+
+- **No user-controlled string reaches these sequences.** Every escape sequence added in 0.3.0
+  (`ESC[?25h`, `ESC[?25l`, `ESC[?2026h`, `ESC[?2026l`) is a compile-time constant, and the
+  only inputs of the capability inference are environment variables that are **compared**, never
+  copied into output: `KUCHI_COLOR`, `KUCHI_SYNC`, `NO_COLOR`, `COLORTERM`, `TERM`,
+  `TERM_PROGRAM`, `WT_SESSION`, `KITTY_WINDOW_ID`, `TMUX`, `STY`. No terminal query is sent, so
+  there is no reply to parse and no way for a hostile terminal or program to answer into Kuchi's
+  input stream through this feature. The demo prints only fixed words (`none`, `16`, `256`,
+  `truecolor`, `on`, `off`) for the result.
+- **The environment is trusted only for presentation.** A wrong or hostile `TERM` / `KUCHI_SYNC`
+  can at worst make the output uglier (unneeded markers, fewer colors); it cannot change what the
+  application is allowed to do. `KUCHI_SYNC=1` on a terminal that does not understand
+  `CSI ?2026` sends it a private-mode sequence terminals are reported to ignore (unverified here).
+- **A sync block must not outlive the process.** Kuchi writes begin, frame and end as one buffer
+  and ends a block that was in flight when it restores (close, `atexit`, signals), so a crash
+  does not leave the terminal frozen. Kuchi can only end a block it started: `kuchi_present`
+  still writes the caller's frame **verbatim**, so untrusted text containing `ESC[?2026h`
+  (or `ESC[?25l`, which hides the cursor; Kuchi does restore that one) is an injection like any
+  other and must be stripped by the caller. The terminal-side safety nets (timeouts on
+  synchronized updates) are the terminal's business and were not tested.
+- **The cursor is always restored visible** on every exit path (see the contract), so a program
+  that hid it and died does not leave a user with an invisible cursor in the shell. `SIGKILL`
+  and power loss cannot be handled, as before.
+
 ## Opening the controlling terminal (0.2.0)
 
 - **Fixed target.** `KUCHI_OPEN_CONTROLLING_TTY` opens the constant path `/dev/tty` (Windows: `CONIN$`
