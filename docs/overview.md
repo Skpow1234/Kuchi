@@ -4,7 +4,7 @@
 Terminal I/O layer for the Chakai Stack. C17 static library.
 
 Inspiration (ideas only, not an API clone): the low-level terminal/cell+event
-layer beneath Charm-style apps. **Kuchi** owns the conversation with the tty —
+layer. **Kuchi** owns the conversation with the tty —
 nothing above it should call `printf`, Win32 console APIs, or raw POSIX tty
 ioctls.
 
