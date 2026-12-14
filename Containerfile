@@ -1,5 +1,5 @@
 # Linux build/test image for Kuchi (Podman or Docker compatible)
-FROM docker.io/library/gcc:14-bookworm
+FROM docker.io/library/gcc:15
 
 # mingw-w64: cross-compile CHECK of the Windows backend only (x86_64-w64-mingw32-gcc); it cannot be run here.
 RUN apt-get update \

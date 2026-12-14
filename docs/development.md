@@ -98,7 +98,7 @@ What Kuchi offers downstream (informational, not a promise): a source-level cont
 
 ## Podman
 
-The image (`Containerfile`) is gcc 14 on Debian bookworm with cmake, ninja, gdb and mingw-w64.
+The image (`Containerfile`) is gcc 15 (official `gcc` image) with cmake, ninja, gdb and mingw-w64.
 **The container builds and runs the POSIX tty backend only**; the Windows VT backend must
 be built and run natively on Windows (the container can only cross-compile it, see below).
 Run demos with `-it` so the container has a real tty.
