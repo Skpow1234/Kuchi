@@ -40,7 +40,9 @@ does what, and how much of it is only "reported" rather than tested:
 [docs/support-matrix.md](docs/support-matrix.md). As before, the Windows backend is only
 compile-checked and no real terminal emulator was used for any test.
 
-## DocumentationAll project documentation lives in [`docs/`](docs/).
+## Documentation
+
+All project documentation lives in [`docs/`](docs/).
 
 | Doc | What it covers |
 |-----|----------------|
@@ -50,6 +52,7 @@ compile-checked and no real terminal emulator was used for any test.
 | [docs/contract.md](docs/contract.md) | Public headers, versioning, API stability |
 | [docs/tech-stack.md](docs/tech-stack.md) | Language (C17), build, platform and library choices |
 | [docs/milestones.md](docs/milestones.md) | Milestones M0-M3 (tags v0.1.0, v0.3.0, v0.4.0, v0.5.0; v0.2.0 is the controlling-tty release) and success metrics |
+| [docs/roadmap.md](docs/roadmap.md) | Backlog of features beyond M3 (not a commitment): mouse, paste, focus, keyboard protocols, queries, headless test terminal, ... |
 | [docs/support-matrix.md](docs/support-matrix.md) | Terminal support matrix and the capability inference rules (M1), with evidence levels |
 | [docs/security.md](docs/security.md) | Security considerations and threat notes |
 | [docs/development.md](docs/development.md) | Build, test and run locally (Podman and native gcc/MSVC), standalone mode |

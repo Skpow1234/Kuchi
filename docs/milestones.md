@@ -106,11 +106,11 @@ from this repo).
 
 ### M3 — Optional substrate (release: v0.5.0)
 
-**Goal:** decide, with evidence, whether a termbox2 substrate is warranted behind `kuchi_*`.
+**Goal:** decide, with evidence, whether an external terminal substrate is warranted behind `kuchi_*`.
 
 **Deliverables:**
-- [ ] Evaluate termbox2 behind `kuchi_*` **only if** cell/event pain dominates
-- [ ] Still no notcurses unless multimedia is a real requirement
+- [ ] Evaluate an external substrate behind `kuchi_*` **only if** cell/event pain dominates
+- [ ] No heavyweight multimedia/graphics stack unless it is a real requirement
 
 **Verify:** a written evaluation outcome exists; if a substrate is adopted it is an optional target (OFF by default) and `ctest -L unit` still passes with it OFF.
 
@@ -133,3 +133,5 @@ input details.
 3. Upper layers never include Win32/POSIX tty headers — only `kuchi.h`.
 4. Parser tests catch paste-storm / overlong sequence cases.
 5. Memory flat on a long poll loop (no event queue leak).
+
+Features beyond M3: see [roadmap.md](roadmap.md).

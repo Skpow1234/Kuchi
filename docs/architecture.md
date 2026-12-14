@@ -104,7 +104,7 @@ the alternate screen), and untrusted text placed in a frame can inject escape se
 
 | Topic | Tradeoff |
 |-------|----------|
-| Own VT vs termbox2 | Full control vs battle-tested cells; wrapping termbox2 is OK if API stays `kuchi_*` |
+| Own VT vs external substrate | Full control vs a battle-tested cell layer; wrapping an external substrate is OK if the API stays `kuchi_*` (M3) |
 | Full redraw vs damage | Simple vs fast; damage needs cell grid |
 | Legacy conhost | Extra branches; skip until Windows Terminal path is solid |
 | Unicode input | UTF-8 on Unix vs UTF-16 on Windows — normalize to UTF-8 events early |

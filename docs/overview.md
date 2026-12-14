@@ -3,10 +3,9 @@
 **口** — *mouth / opening*  
 Terminal I/O layer for the Chakai Stack. C17 static library.
 
-Inspiration (ideas only, not an API clone): the low-level terminal/cell+event
-layer. **Kuchi** owns the conversation with the tty —
-nothing above it should call `printf`, Win32 console APIs, or raw POSIX tty
-ioctls.
+**Kuchi** owns the conversation with the tty: the low-level terminal layer (raw input,
+events, capabilities, frame output). Nothing above it should call `printf`, Win32 console
+APIs, or raw POSIX tty ioctls.
 
 ---
 
@@ -59,4 +58,4 @@ Kuchi directly (informational, not a promise).
 | What is Kuchi? | The **only** layer that talks to the console/tty |
 | MVP? | Alt screen, keys, resize, present, restore, color caps |
 | Hardest parts? | Windows/Unix input, teardown, UTF-8, tear |
-| Dep stance? | VT-only first; termbox2 optional under the API |
+| Dep stance? | VT-only; an external substrate would only ever be an optional target under the `kuchi_*` API (M3) |

@@ -327,7 +327,7 @@ Contract-level questions that are **not decided** (resolved ones stay listed, ma
    while the application is active is not decided (0.3.0: visible by default, always restored).
 5. **Error code values** for `int`-returning functions. 0.1.0 has provisional symbolic
    names (`KUCHI_ERR_*`, negative); the numeric values and names are not frozen.
-6. **termbox2 substrate (M3).** Whether it is evaluated behind `kuchi_*`, and if so
+6. **External substrate (M3).** Whether one is evaluated behind `kuchi_*`, and if so
    whether it becomes an optional target, is undecided; nothing is fetched today.
 7. **M1 remainder vs the v0.2.0 tag.** **Resolved (decided by the project owner, 2026-12-14):**
    `v0.2.0` stays "the controlling-terminal release (between M0 and M1)" and the four M1

@@ -55,8 +55,8 @@ to set for building Kuchi. There are no optional dependency targets either.
 For reference, the convention used by repos that do have upstreams is a
 `cmake/Dependencies.cmake` with one `<DEP>_TAG` cache variable per dep (default
 `main` until the dep's first tag exists, then a `vX.Y.Z` tag) and optional deps behind
-`<NAME>_WITH_<DEP>` options (default OFF). Kuchi has neither. If a termbox2 substrate is
-ever evaluated (M3, see [milestones.md](milestones.md)), it would have to follow that
+`<NAME>_WITH_<DEP>` options (default OFF). Kuchi has neither. If an external terminal
+substrate is ever evaluated (M3, see [milestones.md](milestones.md)), it would have to follow that
 optional-target rule and stay OFF by default; the core never requires it.
 
 ## Working on several repos at once

@@ -10,7 +10,7 @@
 | Containers | Podman (Linux gcc image via `Containerfile`); see [development.md](development.md) |
 | Test | CTest; parser unit tests (label `unit`); PTY integration test on Linux (label `integration`); self-written assert helper, no framework |
 | Lint | `/W4` / clang-tidy |
-| Deps | **None** for MVP (VT-only); see [relations.md#requires](relations.md#requires). Upstream deps of other repos are fetched by tag via FetchContent (see [development.md](development.md)); Kuchi fetches nothing. Optional later: termbox2 under the hood (optional target, OFF by default) |
+| Deps | **None** for MVP (VT-only); see [relations.md#requires](relations.md#requires). Upstream deps of other repos are fetched by tag via FetchContent (see [development.md](development.md)); Kuchi fetches nothing. Optional later: an external substrate under the hood (optional target, OFF by default; M3) |
 
 ### Platform backends
 
@@ -24,7 +24,7 @@
 
 | Approach | Pros | Cons |
 |----------|------|------|
-| **Cell grid** (termbox-like) | Diffing, damage regions, clearer cursor model | More code up front |
+| **Cell grid** | Diffing, damage regions, clearer cursor model | More code up front |
 | **ANSI string buffer** | Faster to prototype | Harder partial redraw |
 
 **Best approach:** pick **one** in Phase 0 and stick to it for v1. Prefer cell
