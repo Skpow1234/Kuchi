@@ -23,13 +23,32 @@ enum {
 
 void kuchi_input_init(KuchiInputParser *p)
 {
+    if (p == NULL) {
+        return;
+    }
     memset(p, 0, sizeof *p);
     p->state = ST_GROUND;
 }
 
 int kuchi_input_pending(const KuchiInputParser *p)
 {
-    return p->state != ST_GROUND;
+    return p != NULL && p->state != ST_GROUND;
+}
+
+int kuchi_input_state_valid(const KuchiInputParser *p)
+{
+    unsigned i;
+
+    if (p == NULL || p->state > ST_UTF8 || p->alt > 1u || p->seq_len > KUCHI_INPUT_MAX_SEQ ||
+        p->utf8_left > 3u) {
+        return 0;
+    }
+    for (i = 0; i < p->seq_len; i++) { /* only parameter / intermediate bytes are ever stored */
+        if (p->seq[i] < 0x20u || p->seq[i] > 0x3Fu) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static void set_key(KuchiInputParser *p, KuchiEvent *e, KuchiKey key, uint32_t cp, unsigned mods)
@@ -179,7 +198,7 @@ static int csi_dispatch(KuchiInputParser *p, unsigned char final, KuchiEvent *ou
     return 1;
 }
 
-int kuchi_input_feed(KuchiInputParser *p, unsigned char b, KuchiEvent out[KUCHI_INPUT_MAX_EVENTS])
+static int feed_byte(KuchiInputParser *p, unsigned char b, KuchiEvent *out)
 {
     int n;
 
@@ -267,7 +286,21 @@ int kuchi_input_feed(KuchiInputParser *p, unsigned char b, KuchiEvent out[KUCHI_
     }
 }
 
-int kuchi_input_flush(KuchiInputParser *p, KuchiEvent *out)
+int kuchi_input_feed(KuchiInputParser *p, unsigned char b, KuchiEvent out[KUCHI_INPUT_MAX_EVENTS])
+{
+    KuchiEvent scratch[KUCHI_INPUT_MAX_EVENTS];
+
+    if (p == NULL) {
+        return 0;
+    }
+    if (out == NULL) { /* the state machine still advances; its events are dropped */
+        (void)feed_byte(p, b, scratch);
+        return 0;
+    }
+    return feed_byte(p, b, out);
+}
+
+static int flush_state(KuchiInputParser *p, KuchiEvent *out)
 {
     int state = p->state;
     unsigned seq_len = p->seq_len;
@@ -293,4 +326,18 @@ int kuchi_input_flush(KuchiInputParser *p, KuchiEvent *out)
     default:
         return 0;
     }
+}
+
+int kuchi_input_flush(KuchiInputParser *p, KuchiEvent *out)
+{
+    KuchiEvent scratch;
+
+    if (p == NULL) {
+        return 0;
+    }
+    if (out == NULL) { /* the pending sequence is still resolved; its event is dropped */
+        (void)flush_state(p, &scratch);
+        return 0;
+    }
+    return flush_state(p, out);
 }

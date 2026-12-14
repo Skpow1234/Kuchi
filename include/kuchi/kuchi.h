@@ -17,6 +17,10 @@
  * and synchronized-update support, inferred from the environment of the terminal that was
  * actually opened), kuchi_cursor_show(), and synchronized update (CSI ?2026 h / l) around
  * kuchi_present() frames when the terminal is known to support it.
+ *
+ * v0.4.0 (M2, hardening) changes no signature. Input handling is bounded (an escape sequence
+ * longer than the parser's cap is skipped, a read is at most 256 bytes, nothing grows with the
+ * input), and the terminal restore is more robust (see docs/contract.md, "Decisions for v0.4.0").
  */
 #ifndef KUCHI_KUCHI_H
 #define KUCHI_KUCHI_H
@@ -30,7 +34,7 @@ extern "C" {
 
 /* Keep in sync with project(Kuchi VERSION ...) in CMakeLists.txt (checked at configure time). */
 #define KUCHI_VERSION_MAJOR 0
-#define KUCHI_VERSION_MINOR 3
+#define KUCHI_VERSION_MINOR 4
 #define KUCHI_VERSION_PATCH 0
 
 /* Result codes: 0 on success, negative on failure. Names are provisional (experimental).

@@ -4,6 +4,8 @@ What Kuchi offers to anyone who consumes it by tag. Derived from the "Suggested
 layout" and "API sketch" in [architecture.md](architecture.md); the few additions made
 for v0.1.0, v0.2.0 and v0.3.0 are listed under [Decisions for v0.1.0](#decisions-for-v010),
 [Decisions for v0.2.0](#decisions-for-v020) and [Decisions for v0.3.0](#decisions-for-v030).
+v0.4.0 (M2, hardening) adds **no public symbol**; its behavior changes and limits are under
+[Decisions for v0.4.0](#decisions-for-v040).
 
 ## Public headers
 
@@ -56,6 +58,7 @@ obviously core and is expected to settle first, but it is still `experimental` u
 | Events: `KuchiEvent`, `kuchi_poll` | experimental | 0.1.0 shape is key + resize; the shape is not final (mouse etc.); see Open items. |
 | Present: `kuchi_present` | experimental | **Accepted for 0.1.0** as an ANSI string buffer: `kuchi_present(t, const char *frame, size_t len)` writes the UTF-8 string verbatim after cursor-home. Since 0.3.0 the single write is wrapped in `CSI ?2026 h` / `l` when `kuchi_caps().sync_update` is set; otherwise the bytes are those of 0.2.0. Still experimental. |
 | Errors: `KuchiError`, `kuchi_strerror` | experimental | Added in 0.1.0; names are provisional. |
+| Hardening (0.4.0): input limits, restore robustness | experimental (behavior, no new symbols) | Bounded input handling and a more robust restore on every exit path; the limits below are documented behavior, but their numbers (`256`, `32`, `25 ms`, `2 s`) are not frozen. See [Decisions for v0.4.0](#decisions-for-v040). |
 | Cursor move / shape | experimental (not implemented) | In scope ([overview.md](overview.md)) but not in the sketch; frames can still contain the raw sequences (cursor show/hide is covered above). Names TBD. |
 | Backends (`kuchi_win_vt`, `kuchi_posix_tty`), parser, caps detection internals | internal | Not part of the contract. |
 
@@ -94,12 +97,13 @@ obviously core and is expected to settle first, but it is still `experimental` u
 | `v0.1.0` (M0) | none (see [relations.md](relations.md#requires)) |
 | `v0.2.0` (controlling terminal; see [milestones.md](milestones.md#how-v020-maps-to-the-milestones)) | none. **Source-compatible with `v0.1.0`**: `kuchi_open` keeps its signature and behavior; everything new is additive (one function, one struct, two flag macros, one appended error code `-7`), so code written against 0.1.0 recompiles unchanged. |
 | `v0.3.0` (M1: caps + present; see [support-matrix.md](support-matrix.md)) | none. **Source-compatible with `v0.2.0` and `v0.1.0`**: `kuchi_open` / `kuchi_open_ex` are unchanged; everything new is additive (one struct and function `kuchi_caps`, one function `kuchi_cursor_show`). Behavior differences to be aware of: `kuchi_present` adds the sync markers on terminals that are on the allow-list or with `KUCHI_SYNC=1` (a consumer that compares frame bytes sees them), and the color level inference changed in corner cases (`TERM=dumb` now beats `COLORTERM`; tmux/screen ignore the outer terminal's identity variables; more `TERM` / `TERM_PROGRAM` names give truecolor). |
+| `v0.4.0` (M2: hardening; see [Decisions for v0.4.0](#decisions-for-v040)) | none. **Source-compatible with `v0.3.0`**: no signature, type, macro or error code changed or was added. 0.x may break, and this release changes process-level behavior you could notice: the fatal-signal handlers now run on an alternate signal stack (installed only if the opening thread had none) and block the other externally sent fatal signals while they run; `kuchi_close` and the `atexit` restore block `SIGINT` / `SIGTERM` / `SIGHUP` / `SIGQUIT` until the restore is done; a restore that meets a full non-blocking tty waits up to about 2 s instead of giving up. The bytes written on restore are unchanged (they now go out in one `write`). |
 
 Kuchi has no upstream, so there is no compatibility matrix to maintain. Released
 versions and their breaking changes are listed in [CHANGELOG.md](../CHANGELOG.md). A consumer
 that must work under `$(...)`, pipes or redirected output needs `v0.2.0` or newer; one that
 wants the capability query, cursor show/hide or synchronized update needs `v0.3.0` or newer; one
-that needs the M2 hardening needs `v0.4.0` or newer (not yet released).
+that needs the M2 hardening needs `v0.4.0` or newer.
 
 ---
 
@@ -118,6 +122,10 @@ parentheses.
   They write the restore sequence to, and reset the modes of, **the descriptor Kuchi
   actually opened** (the `/dev/tty` fd, or the fds passed with `KUCHI_OPEN_FDS`), never to
   fds 1/0 by assumption. Handlers already installed by the application are left alone, as in 0.1.0.
+  *Since 0.4.0:* the restore is a single `write` of a string built beforehand, a second
+  fatal signal arriving while it runs is blocked until it is done, and the fatal handlers run
+  on an alternate stack (see [Decisions for v0.4.0](#decisions-for-v040)). `SIGKILL`,
+  `_exit()` and power loss run no code and cannot be restored.
 - **Resize.** `SIGWINCH` is delivered by the kernel to the terminal's foreground process
   group, and Kuchi re-reads the size with `TIOCGWINSZ` on its own tty fd (Windows: the
   console screen buffer of `CONOUT$`). With `KUCHI_OPEN_FDS` on a terminal that is not the
@@ -296,6 +304,64 @@ int kuchi_cursor_show(KuchiTerm *t, int visible);         /* visible != 0: ESC[?
 
 ---
 
+## Decisions for v0.4.0
+
+Milestone M2 (hardening). **No public header changed except the version macros**
+(`KUCHI_VERSION_MINOR` is 4); everything below is behavior or internal. These are decisions of
+this implementation, not of the project owner, and 0.x may break.
+
+- **Input limits.** `kuchi_poll` reads at most `KUCHI_IN_BUF_SIZE` (256) bytes per call, from
+  one `read`. A CSI parameter run longer than `KUCHI_INPUT_MAX_SEQ` (32) bytes is
+  **discarded** until its final byte, a new ESC, a control byte, a byte >= 0x80, or the escape
+  timeout, and then yields no event (it is never turned into a key). Within the cap, each of
+  at most 4 numeric parameters is clamped to 65535, and a sequence with more than 4 is dropped
+  at its final byte. The parser state is a fixed 64-byte struct
+  or smaller; memory use does not depend on the input (a 1 MiB paste of `;` and a 2.1-million
+  event flood leave the resident size flat in the pty test). Compile-time asserts keep
+  both limits sane. A truncated sequence is never reported as the complete key (tested at every
+  byte boundary of 18 sequences); a lone ESC is still Esc after the timeout.
+- **Backend over-read is an error.** If a platform read reports more bytes than were asked
+  for, `kuchi_poll` returns `KUCHI_ERR_IO` instead of trusting it. The shipped backends cannot
+  do this; it protects the parser from a faulty backend and is how the test seam proves the cap.
+- **Resize sizes below 1 are ignored.** A size query that fails, or reports 0 columns or 0 rows,
+  produces no resize event and keeps the old size. (A terminal can report 0x0 before it has
+  a size; reporting it would hand applications a size they cannot divide by.) 1x1 and the
+  largest values are passed through unchanged.
+- **Parser NULL safety (internal).** The `kuchi_input_*` functions accept NULL parsers and
+  NULL output, and a NULL output drops events but advances the state. `kuchi_input_state_valid()`
+  is a new internal checker used by the tests.
+- **Restore is one write, built beforehand.** Both backends build the restore string with the
+  new internal `kuchi_restore_sequence()` (sync-block end if a frame is in flight, then alt
+  screen off if active, with cursor show and attribute reset always), from the `in_sync` /
+  `alt_active` flags the core keeps, and write it with a single `write`. The flags are set
+  **before** the corresponding bytes are written, so a signal in the middle still restores the
+  right thing; a failed enter-alt-screen write does not leave a restore debt, a failed present
+  keeps the sync debt. The bytes themselves are unchanged from 0.3.0.
+- **POSIX: restore cannot be interrupted by another fatal signal.** `kuchi_close` and the
+  `atexit` restore block `SIGINT` / `SIGTERM` / `SIGHUP` / `SIGQUIT` while restoring, and the
+  fatal handlers use `sa_mask` for the same set and `SA_NODEFER | SA_RESETHAND`. Before this,
+  a second signal during a restore killed the process with the terminal still raw (found by
+  `test_pty_kill`; it fails on the 0.3.0 backend).
+- **POSIX: a full output queue no longer loses the restore.** On a non-blocking tty the
+  restore write used to be dropped at `EAGAIN`; it now waits with `poll(POLLOUT)` in steps of
+  100 ms and gives up after 20 steps without progress (about 2 s), then still resets termios.
+- **POSIX: handlers run on an alternate stack.** If the opening thread has no alternate signal
+  stack, Kuchi installs a 64 KiB one (and removes it on close if it is still its own); without
+  it a stack overflow cannot run the restore. Fatal handlers are installed with `SA_ONSTACK`.
+  An application that already set its own alternate stack keeps it. Only the thread that opened
+  the terminal is covered.
+- **Windows.** The same single-write restore; compile-checked with mingw-w64 only, never run.
+  None of the signal changes apply (the console-control handler and exception filter are as
+  in 0.3.0).
+- **Internal seams (not public API):** `kuchi_core_set_io_hooks()` (replace read / monotonic
+  clock / size query so `kuchi_poll` runs on a terminal that was never opened),
+  `kuchi_restore_sequence()`, `kuchi_input_state_valid()`.
+- **What "hardened" does not mean.** Kuchi still does not swallow OSC / DCS / APC / PM strings:
+  `ESC ]` followed by text arrives as Alt+`]` and then the text as keys. Nothing here makes
+  `kuchi_present` bounded: the string is written as given.
+
+---
+
 ## Open items
 
 Contract-level questions that are **not decided** (resolved ones stay listed, marked
@@ -354,3 +420,32 @@ Contract-level questions that are **not decided** (resolved ones stay listed, ma
 13. **Color inference corner cases** that need a decision with evidence: conhost reported as
     256 (conservative, though newer consoles do 24-bit); `TERM_PROGRAM=vscode` as truecolor;
     mintty / Cygwin / MSYS ptys on Windows; `COLORTERM` values other than `truecolor`/`24bit`.
+14. **Real-terminal and Windows verification of M2.** The kill/crash checklist
+    ([development.md](development.md#crashkill-restore-checklist-m2)) was only run through a
+    Linux pty; its "by hand" column is empty, and nothing hardened ran on Windows (the
+    Windows backend is still compile-checked only). The M2 "checklist passes by hand"
+    deliverable stays unchecked until someone runs it.
+15. **OSC / DCS / APC / PM strings.** The parser does not swallow them: `ESC ]` is Alt+`]`
+    and the payload arrives as keys, which is safe (bounded, no state) but noisy. Whether to
+    skip them up to their terminator (with its own cap) is **not decided**; it would be a
+    behavior change for any application that relies on seeing those bytes.
+16. **Restore can still wait on a terminal that never drains.** The write gives up after
+    about 2 s, but the following `tcsetattr(TCSAFLUSH)` waits for the output queue to drain.
+    Whether to use `TCSANOW` after a failed write, or a timer-based abandon, is
+    **not decided**.
+17. **Job-control stops (`SIGTSTP`, `SIGSTOP`, `SIGCONT`).** No handler: a stopped process
+    leaves the terminal raw until it continues. Restoring on stop and re-entering on continue is
+    **not decided**, not implemented and not tested.
+18. **Fuzzing depth.** The harness is deterministic and engine-free. A coverage-guided engine
+    (libFuzzer / AFL++), macOS in CI, and a Thread/Memory sanitizer are not done; the first two
+    would be new tooling and need the project owner's call.
+19. **CI for 0.4.0.** The extended workflow (Release + fuzz, ASan + UBSan, Windows Release)
+    has not run on GitHub; the new unit tests were compiled with gcc 15 and mingw-w64 only,
+    not with MSVC. "CI is green on Windows and Linux" is not claimed for 0.4.0.
+20. **`poll(0)` semantics mid-sequence.** `kuchi_poll(t, ev, 0)` returns 0 when the bytes read
+    so far end inside an incomplete sequence; the sequence continues at the next call. This is
+    documented behavior, not a bug, but whether `poll(0)` should wait for the escape timeout
+    is **not decided**.
+21. **Alternate signal stack scope.** Only the thread that opened the terminal gets one;
+    a fatal signal on another thread that overflows its stack is not restored. Not decided
+    whether to expose a way to install it per thread.

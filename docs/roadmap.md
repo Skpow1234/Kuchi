@@ -46,9 +46,11 @@ reading the docs and code as things a mature terminal I/O layer eventually needs
 | Arrows, Home/End, PageUp/PageDown, Insert/Delete, F1..F12, `CSI 1;m` modifier decoding, SS3 | v0.1.0 |
 | Controlling-terminal open and caller-given fds (`kuchi_open_ex`) | v0.2.0 |
 | Color level inference, `KuchiCaps`, cursor show/hide, synchronized update (`CSI ?2026`) | v0.3.0 |
+| Bounded input (read, sequence and parameter caps; overlong ESC tests), the first parser fuzz harness, race-free restore on POSIX (blocked signals, `EAGAIN` wait, alternate stack), pty kill/crash tests, ASan + UBSan CI job (written, not yet run on GitHub) | v0.4.0 |
 
-Still **open in the milestones** and therefore not in this file: input caps and overlong ESC
-tests, the first fuzz harness, the kill/crash restore checklist and CI (M2), the optional
+Still **open in the milestones** and therefore not in this file: the kill/crash restore
+checklist run by hand on a real terminal, and a green CI run for the 0.4.0 workflow (the rest of M2
+is done; see [milestones.md](milestones.md#m2--hardening-release-v040)), the optional
 substrate evaluation (M3), and the first run on Windows and on a real terminal emulator (M0 Exit).
 Several items below are blocked in practice by that last point.
 
@@ -143,9 +145,9 @@ environment lies or says nothing (ssh, multiplexers, unknown terminals).
 |---------|------------------|-------|----------|--------|
 | **Headless fake terminal / byte-stream recorder** | A test-only target (optional, OFF by default, not part of `Kuchi::kuchi`): an in-memory `KuchiTerm` fed with scripted input bytes or events and capturing every output byte, with record and replay of sessions as golden files. Lets downstream packages test their UI without a pty, and lets Kuchi's own pty tests shrink. Builds on the internal write hook and the stream backend | stream backend for the full form; the recorder alone needs none | P1 | Planned |
 | **Minimal virtual screen model** *(found in review)* | On top of the recorder: interpret enough VT output (cursor moves, SGR, erase, alt screen) to assert "row 3 contains X" instead of comparing raw bytes. Deliberately small; not a terminal emulator | headless recorder | P3 | Idea |
-| **Parser fuzzing: extended corpora** | The first fuzz harness is M2. Extend it to every parser added here (mouse, paste, focus, kitty keyboard, replies), with structured generators and a seed corpus from the byte fixtures, run in CI on a time budget | M2 fuzz harness | P1 | Planned |
+| **Parser fuzzing: extended corpora** | The first fuzz harness is M2. Extend it to every parser added here (mouse, paste, focus, kitty keyboard, replies), with structured generators and a seed corpus from the byte fixtures, run in CI on a time budget | M2 fuzz harness (done in v0.4.0: `tests/fuzz_input.c`, engine-free, deterministic) | P1 | Planned |
 | **Input-latency and memory soak** | Measure key-to-event latency, paste-storm throughput and resident memory over a long `kuchi_poll` loop (success metric 5 in [milestones.md](milestones.md#success-metrics)), in a pty, with thresholds that fail CI on regressions. Includes event-queue growth once injection exists | pty test harness; event injection for the queue part | P2 | Planned |
-| **Sanitizer builds in CI** *(found in review)* | ASan + UBSan (and TSan once wake-up exists) jobs for `ctest -L unit` and the pty tests | M2 CI | P2 | Idea |
+| **Sanitizer builds in CI** *(found in review)* | ASan + UBSan (and TSan once wake-up exists) jobs for `ctest -L unit` and the pty tests | M2 CI | P2 | Partly done: ASan + UBSan jobs for `ctest` (unit and pty tests) are in `ci.yml` since v0.4.0 but have not run on GitHub; the TSan part is open |
 | **Real-terminal verification kit** *(found in review)* | A manual script that exercises each feature and prints a result row to paste into [support-matrix.md](support-matrix.md), so "reported" claims can be promoted to "tested" with evidence per terminal and version | none | P2 | Planned |
 | **Key inspector example** *(found in review)* | `examples/keys`: prints each decoded event and the raw bytes behind it; the quickest way to debug a terminal's key encoding or a new parser rule | none | P3 | Idea |
 | **Trace hook** *(found in review)* | Optional callback that receives raw input and output bytes for debugging. Kuchi never logs on its own ([contract.md](contract.md#conventions)), so this is caller-installed and off by default | none | P3 | Idea |

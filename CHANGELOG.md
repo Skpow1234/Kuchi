@@ -6,6 +6,70 @@ All notable changes to Kuchi are documented here, in the style of
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+Milestone M2 (hardening). **No public symbol was added, removed or changed** except the version
+macros (`KUCHI_VERSION_MINOR` 4): source-compatible with 0.3.0. Pre-1.0: **0.x may break**, and
+this release changes process-level behavior listed under Changed. Two of the four M2
+deliverables are complete; the crash/kill checklist and "CI green" are **not** (see
+"Not verified").
+
+### Added
+- Parser hardening tests and an input-parser fuzz harness (no new dependency):
+  `tests/test_input_limits.c`, `tests/test_poll.c`, `tests/test_restore.c`,
+  `tests/fuzz_input.c` (standalone: `fuzz_input [bytes [seed]]`, also a `unit` test).
+- Integration test `tests/test_pty_kill.c` (Linux pty): hostile input through a real pty with a
+  flat memory check, nine fatal signals, abort / bad write / stack overflow, an exit with a full
+  non-blocking tty, `SIGKILL` / `_exit()` documented as unrestorable, and resize edge cases.
+  `helper_open` gained keys `A U O E F N # ?`.
+- Internal test seams (not public API): `kuchi_core_set_io_hooks()`,
+  `kuchi_restore_sequence()`, `kuchi_input_state_valid()`.
+- Tests: ctest 8 -> 13 (`unit` 5 -> 9, `integration` 3 -> 4); unit test cases 74 -> 138
+  (16 + 25 + 15 + 8 new); checks in the new programs: 3236 (`test_input_limits`), 1,050,927
+  (`test_poll`), 231 (`test_restore`), 12 + about 43 M fuzzed bytes (`fuzz_input`), 364
+  (`test_pty_kill`).
+- CI (`.github/workflows/ci.yml`): Linux Release build with `-Werror` and a longer fuzz run, a
+  Linux ASan + UBSan job, and a Windows (MSVC) Release run of the unit tests in addition to
+  Debug. **Not yet run on GitHub.**
+- Docs: kill/crash restore checklist, fuzzing and hardening-tests sections in
+  `docs/development.md`; Decisions for v0.4.0 and open items 14 to 21 in `docs/contract.md`;
+  hardening section in `docs/security.md`; milestone, roadmap, support-matrix and README updates.
+
+### Changed
+- **Input limits are explicit and tested:** `kuchi_poll` reads at most `KUCHI_IN_BUF_SIZE` (256)
+  bytes per call; a backend read that reports more now returns `KUCHI_ERR_IO` (shipped backends
+  cannot do this). A CSI parameter run over `KUCHI_INPUT_MAX_SEQ` (32) bytes is skipped, as in
+  0.3.0, with every end condition now pinned by tests. The `kuchi_input_*` functions accept NULL
+  arguments.
+- **Resize:** a failed size query, or a reported size with 0 columns or 0 rows, is ignored and
+  no resize event is produced (before: a 0-sized event could reach the caller).
+- **Restore is a single `write`** of a string built by one shared function on POSIX and
+  Windows (same bytes as 0.3.0).
+- **POSIX, signals (behavior change):** the restore in `kuchi_close` and at `atexit` blocks
+  `SIGINT` / `SIGTERM` / `SIGHUP` / `SIGQUIT` until it is done; the fatal handlers run with those
+  signals blocked and with `SA_ONSTACK`; if the opening thread has no alternate signal stack
+  Kuchi installs a 64 KiB static one (removed on close when still its own).
+- **POSIX, full output queue (behavior change):** the restore waits (up to about 2 s without
+  progress) when a non-blocking tty returns `EAGAIN` instead of dropping the restore.
+
+### Fixed
+- A second fatal signal during a restore killed the process with the terminal still raw.
+- A restore written to a non-blocking tty with a full output queue was lost.
+- A signal during the `atexit` restore could kill the process before termios was reset.
+- A stack-overflow `SIGSEGV` could not run the handler (no stack), leaving the terminal raw.
+  (All four were found by `test_pty_kill`; it fails on the 0.3.0 POSIX backend.)
+
+### Not verified
+- The kill/crash restore checklist was **not run by hand on any real terminal emulator**, and
+  nothing hardened ran on Windows (compile-checked with mingw-w64 only). M2 items "Crash/kill
+  restore checklist" and "CI on Windows + Linux" stay unchecked in `docs/milestones.md`.
+- The new unit tests were built with gcc 15 (Debug and Release with `-Werror`, ASan + UBSan) and
+  cross-compiled with mingw-w64, **not with MSVC**. macOS was not added.
+- The fuzz harness is deterministic and not coverage-guided; no findings in 415 M + 160 M
+  bytes (Release) and in the default run under ASan + UBSan is not proof of absence.
+- `SIGKILL`, `_exit()` and power loss still leave the terminal raw; open items in the
+  contract (OSC/DCS/APC strings, `TCSAFLUSH` drain, job-control stops) are not addressed.
+
 ## [0.3.0] - 2026-12-14
 
 Source-compatible with 0.2.0 and 0.1.0: `kuchi_open` and `kuchi_open_ex` are unchanged and

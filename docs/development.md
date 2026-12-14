@@ -86,7 +86,11 @@ There is no upstream, so **there are no fakes** (no `tests/fakes/` directory).
 | `unit` | Parser / escape-sequence tests driven by **byte fixtures**: golden byte streams to `KuchiEvent` (arrows, enter, esc, resize sequences), input buffer caps, overlong ESC and paste-storm rejection, capability inference (color level, synchronized-update allow/deny/override) from fixture environments (`test_caps`; the environment is injected, nothing is read from the machine), and the byte framing of `kuchi_present` / `kuchi_cursor_show` with and without sync on a terminal that was never opened, through the internal write hook (`test_present`). Fast, deterministic. | No |
 | `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). Implemented so far: `test_pty` (Linux), which runs the demo inside a pseudo-terminal it creates itself (so it needs no tty of its own), sends keys and a resize, and checks alt screen enter/leave, the frame text, and termios restore after q / Esc / Ctrl+C / SIGTERM / SIGHUP / SIGSEGV. Since 0.2.0 also `test_pty_tty` (Linux): runs `tests/helper_open` and `examples/confirm` in a pty that is their **controlling** terminal while their stdin is `/dev/null` or a pipe and their stdout is a file, and checks `kuchi_open_ex` (draws and reads on the pty, stdout untouched, old `kuchi_open` still `NOT_TTY`, no controlling terminal gives `NO_TTY` with nothing drawn, restore on q / `exit()` / SIGTERM / SIGHUP / SIGSEGV, resize, `KUCHI_OPEN_FDS`, `confirm` end to end). Since 0.3.0 also `test_pty_caps` (Linux; see [below](#capabilities-cursor-and-synchronized-update-030)): color level reported by the demo per environment, synchronized-update markers in the byte stream, cursor restored visible on every exit path. Windows has no automated tty test. | Yes (pty tests: no, they make their own) |
 
-The M2 parser fuzz harness reuses the same byte-in / event-out entry point as the unit tests.
+Since 0.4.0 (M2) the `unit` label also has `test_input_limits` (parser caps, overlong ESC, truncation
+at every byte boundary), `test_poll` (`kuchi_poll` through the read / clock / size hooks),
+`test_restore` (the restore string of every exit path) and `fuzz_input` (the fuzz harness, fixed
+seed); the `integration` label gained `test_pty_kill`. See [Hardening tests (0.4.0)](#hardening-tests-040).
+The fuzz harness reuses the same byte-in / event-out entry point as the other parser tests.
 
 What cannot run in a container:
 
@@ -123,6 +127,79 @@ visible for work on another project, mount the parent folder instead
 
 If the mount is empty, run `podman machine start` first and make sure the repo
 is under a folder shared with the Podman machine (`C:\Users\...` by default).
+
+## Hardening tests (0.4.0)
+
+M2 adds four unit-tier programs and one pty program. All unit-tier sources are plain C17 with no
+OS headers (they are built by the Windows CI job too); only `test_pty_kill` is POSIX.
+
+| Program | Label | What it pins down |
+|---------|-------|-------------------|
+| `test_input_limits` | unit | The CSI parameter cap (`KUCHI_INPUT_MAX_SEQ`, 32 bytes) at every length from 0 to cap + 40, every class of parameter / intermediate byte, what ends a discarded sequence (a new ESC, a control byte, a high byte, the escape timeout), ESC storms and megabyte floods, parameter clamping (more than 4 parameters is dropped), 18 key sequences truncated at **every** byte boundary (never reported as the complete key, resolved by the timeout, parser clean afterwards), NULL arguments, the state-validity checker |
+| `test_poll` | unit | `kuchi_poll()` on a `KuchiTerm` that was never opened, through `kuchi_core_set_io_hooks()` (scripted read chunks, a fake clock, fake sizes): chunking does not change events, the 256-byte read cap (a backend that over-delivers is `KUCHI_ERR_IO`), overlong CSI split across reads, 1 MiB paste storm with no allocation, at most one read per `poll(0)` under a flood, the deadline under a flood, the ESC timeout, resize edge cases (same size, failing query, 0 / negative sizes ignored, 1x1 and 65535x65535 reported, resize storms), NULL arguments, `INT_MAX` timeout |
+| `test_restore` | unit | `kuchi_restore_sequence()`: the exact bytes for the four states (alt screen on/off, sync block in flight or not), buffer too small / exact / NULL, no state modified, the flags as the core drives them (alt flag set before the write, a failed present keeps the sync debt), `kuchi_close(NULL)` and closing a never-opened terminal |
+| `fuzz_input` | unit | The fuzz harness, see below |
+| `test_pty_kill` | integration (Linux) | The automated half of the [kill/crash checklist](#crashkill-restore-checklist-m2), hostile input through a real pty (2.2 MB: overlong CSI, 1000-ESC storms, truncated UTF-8, pastes; exact event count; resident memory flat; still responsive; clean exit), 2 MiB of random bytes, and resize edge cases (0x0, 1x1, 65535x65535, a burst of 200) |
+
+The unit tier needs no terminal. Its seams are internal and not public API: the write hook
+(0.3.0) and, new in 0.4.0, `kuchi_core_set_io_hooks()` (read / clock / size) in
+`src/kuchi_internal.h`. `tests/helper_open.c` grew keys for `test_pty_kill`: `A` (abort), `U`
+(write to a `PROT_NONE` page), `O` (stack overflow), `E` (`_exit(0)`), `F` (1 MiB frame, blocks
+while nobody reads the pty), `N` (make the tty non-blocking and fill its output queue), `#` / `?`
+(count events instead of drawing them).
+
+### Fuzzing the input parser
+
+`tests/fuzz_input.c` needs no fuzzing engine and no dependency: a deterministic xorshift
+generator drives the byte-in / event-out parser that `kuchi_poll` uses.
+
+```sh
+build-linux/tests/fuzz_input                 # budget 8 000 000, seed 1 (what ctest runs; about 1 s)
+build-linux/tests/fuzz_input 300000000 7     # a long run: [bytes [seed]]
+```
+
+Cases: every one- and two-byte input, every string of up to 4 bytes over a 35-byte alphabet of
+the bytes that matter (and 5 over 20), long random streams, mutated valid sequences (bit flips,
+drops, duplicates, truncations), a timeout after almost any byte, the flush contract, three
+hostile shapes in rotation (unterminated CSI, ESC storm, stray UTF-8 bytes), a UTF-8 round trip
+of every scalar value (surrogates and overlong forms must become U+FFFD), and determinism (same
+seed, same event digest). **Every** byte is checked: at most 2 events, each event well formed,
+`kuchi_input_state_valid()`, flush leaves nothing pending, and after any input plus a timeout a
+plain `x` is exactly one plain `x`. A finding prints the case, the seed and the last bytes fed in
+hex. The `bytes` argument is the budget of the random-stream cases; the exhaustive and
+mutation cases add to it (the default run feeds about 43 million bytes in total and prints
+the exact numbers). Turn those bytes into a fixture in `test_input_limits.c` and fix the parser. Exit code 0
+means no findings. It is not coverage-guided (no libFuzzer / AFL++): that would add a tool
+dependency, and it was not available here.
+
+### Crash/kill restore checklist (M2)
+
+What must be true after the process ends, whichever way. "Automated" is `test_pty_kill` (or the
+older pty tests) on the POSIX backend in a pty; "by hand" is the Verify line of M2 and has **not
+been run** on any real terminal emulator or on Windows.
+
+To run it by hand: start `build/hello_alt_screen` in a terminal, end it as the row says (from a
+second terminal with `kill -<SIG> <pid>`, or by closing the window), and check that the shell
+prompt is usable: typed characters echo, Enter and the arrow keys work as before, the cursor is
+visible, and the main-screen contents from before the run are back.
+
+| End of the process | Expected | Automated (pty, Linux) | By hand |
+|--------------------|----------|------------------------|---------|
+| `q`, Esc, Ctrl+C (a key in raw mode), `kuchi_close()` | everything restored | `test_pty`, `test_pty_tty`, `test_pty_kill` | not run |
+| `exit()` without `kuchi_close()` | restored by the `atexit` hook | `test_pty_tty`, `test_pty_caps` | not run |
+| `SIGTERM`, `SIGHUP` (closing the window sends `SIGHUP`), `SIGINT`, `SIGQUIT` sent from outside | restored, then the process dies of that signal | `test_pty`, `test_pty_kill` | not run |
+| `SIGABRT` / `abort()`, `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`; a write to an unmapped page; a **stack overflow** | restored, then it dies of the signal (the handler runs on an alternate stack when the thread has none) | `test_pty_kill` | not run |
+| A second fatal signal while the first one's restore is still writing | the restore finishes, the first signal wins | `test_pty_kill` | not run |
+| `exit()` while the tty is non-blocking and its output queue is full, with and without a `SIGTERM` meanwhile | the restore waits (up to about 2 s) for room instead of giving up, then restores | `test_pty_kill` | not run |
+| `SIGKILL`, `_exit()`, power loss | **cannot be restored** (no code runs). Asserted: the tty stays raw and on the alternate screen. Typical manual recovery is the `reset` command; not verified here | `test_pty_kill` asserts the unrestored state | not run |
+| `SIGSTOP` / `SIGTSTP` | Kuchi has no handler: the process stops with the terminal still raw until it continues (Ctrl+Z itself is a key in raw mode). Not tested | no | not run |
+| Windows: console-control event (Ctrl+Break, window close, logoff), unhandled exception, normal exit | restore through the console-control handler / exception filter / `atexit` | **no** (never run on Windows) | not run |
+
+Known limits, not fixed: restore writes the sequence and calls `tcsetattr(TCSAFLUSH)`, which
+waits for the output queue to drain, so a terminal that has stopped reading can still delay the
+exit (the write itself gives up after about 2 s; the drain does not); a signal that arrives
+**before** Kuchi's handlers are installed or after `kuchi_close()` is not Kuchi's business;
+only the thread that opened the terminal gets the alternate signal stack.
 
 ## Capabilities, cursor and synchronized update (0.3.0)
 

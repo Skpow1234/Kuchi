@@ -37,4 +37,15 @@ int  kuchi_input_flush(KuchiInputParser *p, KuchiEvent *out);
 /* Non-zero while in the middle of a multi-byte sequence (flush may be needed). */
 int  kuchi_input_pending(const KuchiInputParser *p);
 
+/*
+ * NULL handling (0.4.0): every function accepts p == NULL (init does nothing, feed / flush
+ * return 0, pending returns 0). out == NULL in feed / flush advances the state machine and
+ * drops the events (returns 0).
+ *
+ * Invariant checker for tests and the fuzz harness: 1 when the parser state is internally
+ * consistent (state in range, stored sequence within KUCHI_INPUT_MAX_SEQ and made only of
+ * parameter / intermediate bytes, counters in range), 0 otherwise (also for NULL).
+ */
+int  kuchi_input_state_valid(const KuchiInputParser *p);
+
 #endif /* KUCHI_INPUT_H */

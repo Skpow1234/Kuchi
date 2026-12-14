@@ -34,12 +34,29 @@
 #define TTY_DEFAULT_PATH "/dev/tty"
 #define SIZE_POLL_MS     50 /* KUCHI_OPEN_FDS: the tty may not be ours, so SIGWINCH may not come */
 
+/* Restore writes that hit EAGAIN (the application left the tty O_NONBLOCK and its output
+ * queue is full) wait up to RESTORE_WAIT_MS per try, RESTORE_TRIES tries without progress
+ * (about 2 s), then give up: a wedged terminal must not hang process exit forever. */
+#define RESTORE_WAIT_MS  100
+#define RESTORE_TRIES    20
+
+/* Stack for the fatal-signal handlers when the opening thread has none (a stack overflow
+ * raises SIGSEGV and the handler could not run on the exhausted stack). 64 KiB: the handler
+ * needs a few hundred bytes. */
+#define ALTSTACK_SIZE    65536
+
 /* Signals after which we restore the terminal and then die with the default action. */
 static const int k_fatal_sigs[] = {
     SIGINT, SIGTERM, SIGHUP, SIGQUIT,
     SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL
 };
 #define NFATAL ((int)(sizeof k_fatal_sigs / sizeof k_fatal_sigs[0]))
+
+/* Signals that other processes send us (as opposed to faults of our own code). They are
+ * blocked while a restore runs, so a second one cannot interrupt a restore that is in
+ * progress and kill the process half-way (see restore_blocked() and fatal_handler()). */
+static const int k_async_sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+#define NASYNC ((int)(sizeof k_async_sigs / sizeof k_async_sigs[0]))
 
 static KuchiTerm *volatile g_term = NULL;
 static volatile int g_in_fd = -1;                /* read by the signal handler */
@@ -55,19 +72,32 @@ static struct sigaction g_old_winch;
 static struct sigaction g_old_fatal[NFATAL];
 static unsigned char g_fatal_installed[NFATAL];
 static int g_winch_installed = 0;
+static unsigned char g_altstack[ALTSTACK_SIZE];
+static int g_altstack_installed = 0;             /* g_altstack is this thread's signal stack */
 
-/* ---- restore (async-signal-safe: write, tcsetattr only) ---- */
+/* ---- restore (async-signal-safe: write, poll, tcsetattr only) ---- */
 
 static void write_best_effort(const char *s, size_t len)
 {
+    int stalls = 0;
     while (len > 0) {
         ssize_t n = write(g_out_fd, s, len);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
+            if ((errno == EAGAIN || errno == EWOULDBLOCK) && stalls < RESTORE_TRIES) {
+                struct pollfd p;
+                p.fd = g_out_fd;
+                p.events = POLLOUT;
+                p.revents = 0;
+                (void)poll(&p, 1, RESTORE_WAIT_MS);
+                stalls++;
+                continue;
+            }
             return;
         }
+        stalls = 0;
         s += n;
         len -= (size_t)n;
     }
@@ -76,23 +106,41 @@ static void write_best_effort(const char *s, size_t len)
 static void restore_now(void)
 {
     KuchiTerm *t;
+    char seq[KUCHI_RESTORE_MAX];
+    size_t n;
+
     if (!g_mode_changed) {
         return;
     }
     g_mode_changed = 0;
     t = g_term;
-    if (t != NULL && t->in_sync) {
-        /* A frame was in flight: never leave the terminal inside a synchronized-update block. */
-        write_best_effort(KUCHI_SEQ_SYNC_END, sizeof(KUCHI_SEQ_SYNC_END) - 1);
+    /* One buffer, one write: [sync end] + (alt screen restore | reset). A frame in flight never
+     * leaves the terminal inside a synchronized-update block. */
+    n = kuchi_restore_sequence(t, seq, sizeof seq);
+    write_best_effort(seq, n);
+    if (t != NULL) {
         t->in_sync = 0;
-    }
-    if (t != NULL && t->alt_active) {
-        write_best_effort(KUCHI_SEQ_RESTORE_ALT, sizeof(KUCHI_SEQ_RESTORE_ALT) - 1);
         t->alt_active = 0;
-    } else {
-        write_best_effort(KUCHI_SEQ_RESET, sizeof(KUCHI_SEQ_RESET) - 1);
     }
     (void)tcsetattr(g_in_fd, TCSAFLUSH, &g_saved);
+}
+
+/* restore_now() with the externally sent fatal signals blocked: a SIGTERM that arrives while
+ * close / atexit is restoring stays pending until the restore is complete (its handler then
+ * finds nothing left to do and just re-raises). Without this the handler would see the
+ * restore "already started" and kill the process before the terminal modes were reset. */
+static void restore_blocked(void)
+{
+    sigset_t block, old;
+    int i;
+
+    sigemptyset(&block);
+    for (i = 0; i < NASYNC; i++) {
+        sigaddset(&block, k_async_sigs[i]);
+    }
+    (void)sigprocmask(SIG_BLOCK, &block, &old);
+    restore_now();
+    (void)sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
 static void fatal_handler(int sig)
@@ -118,7 +166,7 @@ static void winch_handler(int sig)
 void kuchi_plat_restore(KuchiTerm *t)
 {
     (void)t;
-    restore_now();
+    restore_blocked();
 }
 
 /* ---- open / close ---- */
@@ -148,6 +196,17 @@ static void uninstall_handlers(void)
     if (g_winch_installed) {
         (void)sigaction(SIGWINCH, &g_old_winch, NULL);
         g_winch_installed = 0;
+    }
+    if (g_altstack_installed) {
+        stack_t cur;
+        /* Only take down the stack if it is still ours (the application may have replaced it). */
+        if (sigaltstack(NULL, &cur) == 0 && cur.ss_sp == (void *)g_altstack) {
+            stack_t off;
+            memset(&off, 0, sizeof off);
+            off.ss_flags = SS_DISABLE;
+            (void)sigaltstack(&off, NULL);
+        }
+        g_altstack_installed = 0;
     }
     g_wake_w = -1;
     if (g_wake_r >= 0) {
@@ -266,17 +325,41 @@ int kuchi_plat_open(KuchiTerm *t, const KuchiOpenOptions *opts)
     if (sigaction(SIGWINCH, &sa, &g_old_winch) == 0) {
         g_winch_installed = 1;
     }
+    /* A signal stack for this thread if it has none, so a stack overflow (SIGSEGV) can still be
+     * handled. An application-provided stack (or the sanitizer's) is left alone and used. */
+    {
+        stack_t cur;
+        if (sigaltstack(NULL, &cur) == 0 && (cur.ss_flags & SS_DISABLE) != 0) {
+            stack_t ours;
+            memset(&ours, 0, sizeof ours);
+            ours.ss_sp = g_altstack;
+            ours.ss_size = sizeof g_altstack;
+            if (sigaltstack(&ours, NULL) == 0) {
+                g_altstack_installed = 1;
+            }
+        }
+    }
     /* Do not steal signals the application handles or ignores itself. */
     for (i = 0; i < NFATAL; i++) {
         struct sigaction cur;
+        int j;
         if (sigaction(k_fatal_sigs[i], NULL, &cur) != 0 || cur.sa_handler != SIG_DFL ||
             (cur.sa_flags & SA_SIGINFO) != 0) {
             continue;
         }
         memset(&sa, 0, sizeof sa);
         sigemptyset(&sa.sa_mask);
+        /* While the handler restores, the other externally sent fatal signals wait: otherwise
+         * a second signal would interrupt the restore, find it "already started" and kill the
+         * process with the terminal still raw. (The handler's own signal stays unblocked:
+         * SA_NODEFER, so its raise() below terminates the process at once.) */
+        for (j = 0; j < NASYNC; j++) {
+            if (k_async_sigs[j] != k_fatal_sigs[i]) {
+                sigaddset(&sa.sa_mask, k_async_sigs[j]);
+            }
+        }
         sa.sa_handler = fatal_handler;
-        sa.sa_flags = SA_RESETHAND | SA_NODEFER;
+        sa.sa_flags = SA_RESETHAND | SA_NODEFER | SA_ONSTACK;
         if (sigaction(k_fatal_sigs[i], &sa, &g_old_fatal[i]) == 0) {
             g_fatal_installed[i] = 1;
         }

@@ -12,9 +12,23 @@
  *   s  pretend a synchronized-update frame is in flight, then raise(SIGTERM)
  *   S  same, then exit(0) without kuchi_close()
  *   h  hide the text cursor (0.3.0), then keep running: the restore paths must show it again
+ *   0.4.0 (kill / crash restore checklist and hostile-input scenarios, POSIX only):
+ *   A  abort()                      U  write through a NULL pointer (SIGSEGV)
+ *   O  endless recursion (stack overflow: the handler needs the alternate signal stack)
+ *   E  _exit(0): no atexit hook, no restore (documents that this path cannot be restored)
+ *   F  present() a 1 MiB frame (blocks in write() while nobody reads the pty)
+ *   N  set the tty O_NONBLOCK and fill its output queue until write() says EAGAIN (needs fd 1
+ *      to be the pty: mode "old"); a later restore write then meets a full, non-blocking tty
+ *   #  counting mode on: events are counted, nothing is drawn;  ?  draws "count: <n>" and
+ *      leaves counting mode (used to push megabytes of hostile input through a real pty)
  *   anything else: redraws "state: key '<c>'"; a resize redraws "state: resize"
  * On failure it prints "open failed rc=<code>: <message>" to stderr and exits 1.
  */
+#ifndef _WIN32
+#define _DEFAULT_SOURCE /* MAP_ANONYMOUS for the 'U' key */
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "kuchi_internal.h" /* test only: KuchiTerm fields (in_sync) for the 's' / 'S' keys */
 
 #include <stdio.h>
@@ -22,9 +36,48 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
+#endif
+
+#ifndef _WIN32
+/* Endless recursion with a real frame per call (not optimizable into a loop). */
+static volatile int g_stop_recursing = 0; /* never set: only keeps the compiler from proving it */
+
+static int blow_stack(int depth)
+{
+    volatile char pad[2048];
+    if (g_stop_recursing) {
+        return depth;
+    }
+    pad[0] = (char)depth;
+    pad[sizeof pad - 1] = (char)(depth >> 8);
+    return blow_stack(depth + 1) + pad[0] + pad[sizeof pad - 1];
+}
+
+/* Fill the tty's output queue without ever blocking: O_NONBLOCK, write until EAGAIN. */
+static void wedge_output(void)
+{
+    char junk[1024];
+    int fl = fcntl(STDOUT_FILENO, F_GETFL);
+
+    memset(junk, ' ', sizeof junk);
+    if (fl < 0 || fcntl(STDOUT_FILENO, F_SETFL, fl | O_NONBLOCK) < 0) {
+        return;
+    }
+    for (;;) {
+        ssize_t n = write(STDOUT_FILENO, junk, sizeof junk);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break; /* EAGAIN: the queue is full */
+        }
+    }
+}
 #endif
 
 /* Count terminal descriptors above stderr (Kuchi's private /dev/tty fd) and how many of
@@ -73,6 +126,8 @@ int main(int argc, char **argv)
     KuchiOpenOptions o;
     KuchiEvent ev;
     int rc;
+    int counting = 0;
+    unsigned long counted = 0;
 
     if (argc < 2) {
         fprintf(stderr, "usage: helper_open old|ctty|fds <in> <out>\n");
@@ -109,6 +164,11 @@ int main(int argc, char **argv)
         if (rc == 0) {
             continue;
         }
+        if (counting && !(ev.type == KUCHI_EVENT_KEY && ev.key == KUCHI_KEY_CHAR &&
+                          ev.mods == 0 && ev.codepoint == '?')) {
+            counted++;
+            continue;
+        }
         if (ev.type == KUCHI_EVENT_RESIZE) {
             draw(t, "resize");
             continue;
@@ -116,6 +176,52 @@ int main(int argc, char **argv)
         if (ev.type == KUCHI_EVENT_KEY && ev.key == KUCHI_KEY_CHAR && ev.mods == 0) {
             if (ev.codepoint == 'q') {
                 break;
+            }
+#ifndef _WIN32
+            if (ev.codepoint == 'A') {
+                abort();
+            }
+            if (ev.codepoint == 'U') {
+                /* A real memory fault: write to a PROT_NONE page. (A NULL store would be
+                 * intercepted by UBSan, which then _exit()s without any restore.) */
+                volatile char *nowhere = (volatile char *)mmap(NULL, 4096, PROT_NONE,
+                                                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (nowhere != (volatile char *)MAP_FAILED) {
+                    *nowhere = 1;
+                }
+            }
+            if (ev.codepoint == 'O') {
+                exit(blow_stack(0));
+            }
+            if (ev.codepoint == 'E') {
+                _exit(0);
+            }
+            if (ev.codepoint == 'N') {
+                wedge_output();
+                continue;
+            }
+#endif
+            if (ev.codepoint == 'F') {
+                const size_t big = (size_t)1 << 20;
+                char *frame = (char *)malloc(big);
+                if (frame != NULL) {
+                    memset(frame, 'f', big);
+                    (void)kuchi_present(t, frame, big);
+                    free(frame);
+                }
+                continue;
+            }
+            if (ev.codepoint == '#') {
+                counting = 1;
+                counted = 0;
+                continue;
+            }
+            if (ev.codepoint == '?') {
+                char msg[48];
+                snprintf(msg, sizeof msg, "count: %lu", counted);
+                counting = 0;
+                draw(t, msg);
+                continue;
             }
             if (ev.codepoint == 'x') {
                 exit(0); /* no kuchi_close(): the atexit hook must restore the terminal */

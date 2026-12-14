@@ -8,6 +8,42 @@
 - Restoring `ENABLE_VIRTUAL_TERMINAL_PROCESSING` / termios is part of the contract.
 - `kuchi_present` writes the caller's string verbatim and does not sanitize it: untrusted text (file names, remote output) placed in a frame can inject escape sequences, so callers must strip or escape control bytes first.
 
+## Hardening: hostile input and abnormal exit (0.4.0)
+
+What 0.4.0 checks, and what it does not claim. Evidence is the unit tier and a Linux pty in a
+container; nothing was run on a real terminal emulator or on Windows.
+
+- **Input is bounded in time and memory.** One `read` of at most 256 bytes per `kuchi_poll`
+  (a backend that reports more is `KUCHI_ERR_IO`), at most 2 events per input byte, a parser
+  state of at most 64 bytes, a CSI parameter run capped at 32 bytes (longer is skipped to its
+  final byte, never turned into a key), parameters clamped to 65535, no allocation anywhere on
+  the input path. Tests: 1 MiB of `;` after `ESC [`, ESC storms, UTF-8 floods, a 2.2 MB hostile
+  stream through a pty with a flat resident size, a poll deadline that holds under a flood.
+- **Truncated or malformed input cannot fake a key.** Every prefix of 18 key sequences, a
+  sequence cut at any byte, surrogates, overlong UTF-8 and bytes 0xF5..0xFF either produce no
+  event or `U+FFFD`; a truncated sequence is resolved by the escape timeout and the parser is
+  clean afterwards. Not covered: OSC / DCS / APC strings are not recognized, so a payload from
+  an untrusted terminal-side source arrives as ordinary keys (see the contract, open items).
+- **Fuzzing.** `tests/fuzz_input.c` (deterministic, no engine) found nothing in 415 M + 160 M
+  bytes (Release) and in the default run under ASan + UBSan, and detects four deliberate parser
+  mutations. It is not coverage-guided, so absence of findings is not a proof.
+- **Restore races are closed on POSIX.** Four real problems found by the new pty tests and
+  fixed: a second fatal signal during a restore (the process died with the terminal raw), a
+  restore dropped on a full non-blocking tty (`EAGAIN`), a signal during the `atexit` restore,
+  and a stack-overflow `SIGSEGV` that had no stack to run the handler on. The restore is now
+  one `write` of a prebuilt string, with the externally sent fatal signals blocked meanwhile
+  and an alternate signal stack.
+- **What cannot be restored.** `SIGKILL`, `_exit()`, a hard crash of the machine, and
+  `SIGSTOP`: no Kuchi code runs, so the tty stays raw (no echo) and possibly on the alternate
+  screen. The tests assert this state rather than hide it. A user at a terminal in that state
+  usually types `reset` blindly; not verified here.
+- **Side effects of hardening.** Handlers use an alternate stack (a fixed 64 KiB static
+  buffer, no allocation) and block other fatal signals only while they run; an application's
+  own handlers and its own alternate stack are left alone. A restore on a stuck terminal can
+  still block in `tcsetattr(TCSAFLUSH)` (open item in the contract).
+- **Unchanged and still the caller's job.** `kuchi_present` writes the string verbatim; the
+  hardening is on the input side and on teardown only.
+
 ## Capabilities, cursor and synchronized update (0.3.0)
 
 - **No user-controlled string reaches these sequences.** Every escape sequence added in 0.3.0

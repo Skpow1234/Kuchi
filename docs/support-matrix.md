@@ -1,6 +1,6 @@
 # Kuchi - Support matrix
 
-Which terminals Kuchi (v0.3.0, milestone M1) expects to support, what it infers about them,
+Which terminals Kuchi (v0.4.0, milestone M2; the inference rules are unchanged since v0.3.0) expects to support, what it infers about them,
 and **how much of that is actually known**. Read the evidence levels first; they matter more
 than the table.
 
@@ -124,7 +124,12 @@ no tty) and `tests/test_pty_caps.c` (a pty with a cleared environment per scenar
   `exit()`) is closed before leaving the alt screen;
 - the cursor is visible after open, hidden on request, and the last cursor sequence in the
   stream is "show" after a normal exit, `exit()` without `kuchi_close`, SIGTERM, SIGHUP and
-  SIGSEGV.
+  SIGSEGV;
+- (v0.4.0, `tests/test_pty_kill.c`, no emulator involved) after hostile input through a pty,
+  after nine fatal signals, abort / SIGSEGV from a bad write / stack overflow, and an exit with a full
+  non-blocking output queue, the pty's termios equals what it was before open, and the last bytes
+  written leave the alt screen and show the cursor. After SIGKILL and _exit() they do not, by
+  design. This pins what Kuchi writes and sets, not what any emulator then does with it.
 
 ## What is NOT tested
 
@@ -134,7 +139,7 @@ no tty) and `tests/test_pty_caps.c` (a pty with a cleared environment per scenar
 - **The Windows backend at runtime.** `src/kuchi_win_vt.c` was only compile-checked with
   mingw-w64. Whether `WT_SESSION` is visible to the process, whether the VT-mode check returns
   what is expected, and whether `CSI ?2026` / `?25` behave on Windows is unverified.
-- Version boundaries of every "reported" claim.
+- **That the restore looks right in any emulator** (main-screen contents back, no leftover mode,\n  usable prompt). That is the by-hand column of the [kill/crash checklist](development.md#crashkill-restore-checklist-m2);\n  nobody has run it.\n- Version boundaries of every "reported" claim.
 - Terminals reached through SSH, serial lines, Cygwin/MSYS ptys, ConPTY hosts other than
   Windows Terminal, and terminals that fake another one's `TERM`.
 

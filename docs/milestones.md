@@ -95,14 +95,45 @@ from this repo).
 **Goal:** make input handling and teardown robust against hostile input and abnormal exit.
 
 **Deliverables:**
-- [ ] Input buffer caps + overlong ESC tests
-- [ ] Fuzz input parser
+- [x] Input buffer caps + overlong ESC tests
+- [x] Fuzz input parser
 - [ ] Crash/kill restore checklist
 - [ ] CI on Windows + Linux (+ macOS if you care)
 
 **Verify:** `ctest -L unit` includes the overlong ESC and cap tests; the fuzz harness runs without findings; the kill/crash restore checklist passes by hand; CI is green on Windows and Linux.
 
 **Requires:** none.
+
+**Status (v0.4.0):** two items are ticked, two are not, and the reasons are specific.
+
+- **Input buffer caps + overlong ESC tests: done.** `test_input_limits` (16 cases: the CSI cap at
+  every length, every parameter-byte class, ESC storms, megabyte floods, truncation of 18 key
+  sequences at every byte boundary, NULL arguments), `test_poll` (25 cases: `kuchi_poll` driven
+  through the new internal read / clock / size hooks: the 256-byte read cap, overlong sequences
+  split across reads, paste storm, per-call bounds, ESC timeout, resize edge cases) and the pty
+  scenarios in `test_pty_kill` (2.2 MB of hostile input, 2.1 million events, flat memory) pass in the Linux container,
+  also under ASan + UBSan. Two limits are enforced by tests and compile-time asserts: reads of at
+  most `KUCHI_IN_BUF_SIZE` (256) bytes, and a CSI parameter run of at most `KUCHI_INPUT_MAX_SEQ`
+  (32) bytes.
+- **Fuzz input parser: done, with a home-grown harness.** `tests/fuzz_input.c` (no engine, no
+  dependency; deterministic generator with a seed; every byte checked against invariants; also in
+  `ctest -L unit` with a fixed seed) found nothing in the container: 415 M and 160 M bytes
+  (seeds 7 and 2026) in a Release build, and the default run under ASan + UBSan. It was checked
+  against four deliberate parser mutations in a scratch copy (cap off by one, Alt flag never
+  cleared, surrogates accepted, overlong UTF-8 accepted: the harness reports a finding for each). Not done: a coverage-guided engine
+  (libFuzzer / AFL++), which would be a new tool dependency and was not available here.
+- **Crash/kill restore checklist: NOT ticked.** The checklist is written
+  ([development.md](development.md#crashkill-restore-checklist-m2)) and its automated half
+  passes on the POSIX backend in a pty (`test_pty_kill`: nine signals, three crash kinds,
+  `SIGKILL` / `_exit` documented as unrestorable, two restore races that were real bugs and are
+  fixed). The Verify line says "passes **by hand**": nobody ran it on a real terminal emulator,
+  and nothing ran on Windows. It stays open until someone does.
+- **CI on Windows + Linux: NOT ticked.** `.github/workflows/ci.yml` already ran Linux (gcc) and
+  Windows (MSVC) green for v0.1.0 .. v0.3.0 (runs #1 to #7 on `main`, checked through the public
+  GitHub API on 2026-12-14); this change adds a Release + fuzz job, an ASan + UBSan job and a
+  Windows Release unit run. None of that has run on GitHub yet, and the new test sources have
+  not been compiled with MSVC (only with gcc 15 and mingw-w64). macOS was not added (nobody has
+  run Kuchi there; see [roadmap.md](roadmap.md)).
 
 ### M3 — Optional substrate (release: v0.5.0)
 

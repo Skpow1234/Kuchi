@@ -61,20 +61,20 @@ static void write_best_effort(const char *s, DWORD len)
 static void restore_now(void)
 {
     KuchiTerm *t;
+    char seq[KUCHI_RESTORE_MAX];
+    size_t n;
+
     if (InterlockedExchange(&g_mode_changed, 0) == 0) {
         return;
     }
     t = g_term;
-    if (t != NULL && t->in_sync) {
-        /* A frame was in flight: never leave the terminal inside a synchronized-update block. */
-        write_best_effort(KUCHI_SEQ_SYNC_END, (DWORD)(sizeof(KUCHI_SEQ_SYNC_END) - 1));
+    /* One buffer, one write: [sync end] + (alt screen restore | reset); a frame in flight never
+     * leaves the terminal inside a synchronized-update block. */
+    n = kuchi_restore_sequence(t, seq, sizeof seq);
+    write_best_effort(seq, (DWORD)n);
+    if (t != NULL) {
         t->in_sync = 0;
-    }
-    if (t != NULL && t->alt_active) {
-        write_best_effort(KUCHI_SEQ_RESTORE_ALT, (DWORD)(sizeof(KUCHI_SEQ_RESTORE_ALT) - 1));
         t->alt_active = 0;
-    } else {
-        write_best_effort(KUCHI_SEQ_RESET, (DWORD)(sizeof(KUCHI_SEQ_RESET) - 1));
     }
     (void)FlushConsoleInputBuffer(g_in);
     (void)SetConsoleMode(g_in, g_saved_in);

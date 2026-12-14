@@ -19,6 +19,71 @@ int kuchi_core_write(const char *buf, size_t len)
     return g_write_hook != NULL ? g_write_hook(buf, len) : kuchi_plat_write(buf, len);
 }
 
+/* ---- input / clock / size seam (unit-test hooks, see kuchi_internal.h) ---- */
+
+static KuchiIoHooks g_io_hooks; /* all members NULL = platform */
+
+void kuchi_core_set_io_hooks(const KuchiIoHooks *hooks)
+{
+    memset(&g_io_hooks, 0, sizeof g_io_hooks);
+    if (hooks != NULL) {
+        g_io_hooks = *hooks;
+    }
+}
+
+int kuchi_core_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms)
+{
+    return g_io_hooks.read != NULL ? g_io_hooks.read(t, buf, cap, timeout_ms)
+                                   : kuchi_plat_read(t, buf, cap, timeout_ms);
+}
+
+int64_t kuchi_core_now_ms(void)
+{
+    return g_io_hooks.now_ms != NULL ? g_io_hooks.now_ms() : kuchi_plat_now_ms();
+}
+
+int kuchi_core_query_size(int *cols, int *rows)
+{
+    return g_io_hooks.query_size != NULL ? g_io_hooks.query_size(cols, rows)
+                                         : kuchi_plat_query_size(cols, rows);
+}
+
+/* ---- limits that must hold (checked at compile time) ---- */
+
+/* One poll() read must fit the parser's worst case, and the parser state must stay small. */
+KUCHI_STATIC_ASSERT(in_buf_not_tiny, KUCHI_IN_BUF_SIZE >= 32);
+KUCHI_STATIC_ASSERT(in_buf_is_bounded, KUCHI_IN_BUF_SIZE <= 4096);
+KUCHI_STATIC_ASSERT(seq_cap_is_bounded, KUCHI_INPUT_MAX_SEQ >= 8 && KUCHI_INPUT_MAX_SEQ <= 256);
+KUCHI_STATIC_ASSERT(one_byte_two_events, KUCHI_INPUT_MAX_EVENTS == 2);
+
+/* ---- restore string ---- */
+
+size_t kuchi_restore_sequence(const KuchiTerm *t, char *buf, size_t cap)
+{
+    static const char sync_end[] = KUCHI_SEQ_SYNC_END;
+    static const char with_alt[] = KUCHI_SEQ_RESTORE_ALT;
+    static const char plain[] = KUCHI_SEQ_RESET;
+    const int sync = t != NULL && t->in_sync != 0;
+    const char *body = (t != NULL && t->alt_active != 0) ? with_alt : plain;
+    const size_t body_len = (t != NULL && t->alt_active != 0) ? sizeof with_alt - 1 : sizeof plain - 1;
+    const size_t need = (sync ? sizeof sync_end - 1 : 0) + body_len;
+    size_t off = 0;
+    size_t i;
+
+    if (buf == NULL || cap < need) {
+        return 0;
+    }
+    if (sync) {
+        for (i = 0; i < sizeof sync_end - 1; i++) {
+            buf[off++] = sync_end[i];
+        }
+    }
+    for (i = 0; i < body_len; i++) {
+        buf[off++] = body[i];
+    }
+    return off;
+}
+
 static void kuchi_atexit_restore(void)
 {
     if (g_active != NULL) {
@@ -237,8 +302,9 @@ int kuchi_present(KuchiTerm *t, const char *frame, size_t len)
 static int apply_resize(KuchiTerm *t, KuchiEvent *ev)
 {
     int cols, rows;
-    if (kuchi_plat_query_size(&cols, &rows) != 0 || (cols == t->cols && rows == t->rows)) {
-        return 0;
+    if (kuchi_core_query_size(&cols, &rows) != 0 || cols < 1 || rows < 1 ||
+        (cols == t->cols && rows == t->rows)) {
+        return 0; /* query failed, nonsensical size, or no change: no event, old size kept */
     }
     t->cols = cols;
     t->rows = rows;
@@ -251,7 +317,7 @@ static int apply_resize(KuchiTerm *t, KuchiEvent *ev)
 
 int kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms)
 {
-    const int64_t start = kuchi_plat_now_ms();
+    const int64_t start = kuchi_core_now_ms();
     int first = 1;
 
     if (t == NULL || ev == NULL) {
@@ -287,7 +353,7 @@ int kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms)
             }
         }
 
-        now = kuchi_plat_now_ms();
+        now = kuchi_core_now_ms();
         if (timeout_ms >= 0) {
             remaining = timeout_ms - (now - start);
             if (remaining < 0) {
@@ -314,14 +380,14 @@ int kuchi_poll(KuchiTerm *t, KuchiEvent *ev, int timeout_ms)
         }
         first = 0;
 
-        n = kuchi_plat_read(t, t->in, sizeof t->in, wait);
-        if (n < 0) {
-            return KUCHI_ERR_IO;
+        n = kuchi_core_read(t, t->in, sizeof t->in, wait);
+        if (n < 0 || (size_t)n > sizeof t->in) {
+            return KUCHI_ERR_IO; /* error / input closed, or a backend broke its cap contract */
         }
         if (n > 0) {
             t->in_head = 0;
             t->in_len = (size_t)n;
-            t->last_byte_ms = kuchi_plat_now_ms();
+            t->last_byte_ms = kuchi_core_now_ms();
         }
     }
 }

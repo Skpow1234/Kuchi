@@ -40,6 +40,18 @@ does what, and how much of it is only "reported" rather than tested:
 [docs/support-matrix.md](docs/support-matrix.md). As before, the Windows backend is only
 compile-checked and no real terminal emulator was used for any test.
 
+## Hardening: hostile input and abnormal exit (0.4.0)
+
+No new API. Input is bounded (one read of at most 256 bytes per `kuchi_poll`, CSI parameter runs
+capped at 32 bytes and skipped when longer, no allocation, a truncated sequence is never
+reported as a key), and the terminal restore survives a second signal, a full non-blocking tty
+and a stack overflow on POSIX. `SIGKILL`, `_exit()` and power loss still cannot be restored.
+Evidence: unit tests, an engine-free parser fuzz harness (`build/tests/fuzz_input [bytes [seed]]`)
+and pty tests in a Linux container; the kill/crash checklist has **not** been run by hand on a
+real terminal, and 0.4.0 CI has not run yet. See
+[docs/development.md](docs/development.md#hardening-tests-040),
+[docs/security.md](docs/security.md) and [docs/contract.md](docs/contract.md#decisions-for-v040).
+
 ## Documentation
 
 All project documentation lives in [`docs/`](docs/).
@@ -53,7 +65,7 @@ All project documentation lives in [`docs/`](docs/).
 | [docs/tech-stack.md](docs/tech-stack.md) | Language (C17), build, platform and library choices |
 | [docs/milestones.md](docs/milestones.md) | Milestones M0-M3 (tags v0.1.0, v0.3.0, v0.4.0, v0.5.0; v0.2.0 is the controlling-tty release) and success metrics |
 | [docs/roadmap.md](docs/roadmap.md) | Backlog of features beyond M3 (not a commitment): mouse, paste, focus, keyboard protocols, queries, headless test terminal, ... |
-| [docs/support-matrix.md](docs/support-matrix.md) | Terminal support matrix and the capability inference rules (M1), with evidence levels |
+| [docs/support-matrix.md](docs/support-matrix.md) | Terminal support matrix and the capability inference rules (M1), with evidence levels (inference rules from M1; verified facts only) |
 | [docs/security.md](docs/security.md) | Security considerations and threat notes |
 | [docs/development.md](docs/development.md) | Build, test and run locally (Podman and native gcc/MSVC), standalone mode |
 

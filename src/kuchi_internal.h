@@ -7,7 +7,7 @@
 
 #include <signal.h>
 
-#define KUCHI_IN_BUF_SIZE     256
+#define KUCHI_IN_BUF_SIZE     256  /* bytes read from the terminal per read; never grows */
 #define KUCHI_ESC_TIMEOUT_MS  25
 
 /* Terminal control strings (plain VT, identical on every backend). */
@@ -24,6 +24,12 @@
 /* Restore when the alt screen is active: the cursor is made visible again AFTER leaving it,
  * so it does not matter whether a terminal ties DECTCEM to the screen. */
 #define KUCHI_SEQ_RESTORE_ALT KUCHI_SEQ_RESET KUCHI_SEQ_ALT_LEAVE KUCHI_SEQ_CURSOR_SHOW
+/* Longest restore string kuchi_restore_sequence() can produce: sync end + the alt-screen
+ * restore (the longer of the two alternatives). Sized for a stack buffer in a signal handler. */
+#define KUCHI_RESTORE_MAX     (sizeof(KUCHI_SEQ_SYNC_END) - 1 + sizeof(KUCHI_SEQ_RESTORE_ALT) - 1)
+
+/* Compile-time check usable in every C standard / compiler Kuchi supports (no _Static_assert). */
+#define KUCHI_STATIC_ASSERT(name, cond) typedef char kuchi_static_assert_##name[(cond) ? 1 : -1]
 
 struct KuchiTerm {
     int                  cols, rows;
@@ -100,6 +106,31 @@ KuchiColorLevel kuchi_caps_detect_color(void);
 typedef int (*KuchiWriteHook)(const char *buf, size_t len);
 void kuchi_core_set_write_hook(KuchiWriteHook hook); /* NULL restores the platform write */
 int  kuchi_core_write(const char *buf, size_t len);
+
+/* ---- input / clock / size seam (kuchi_core.c; 0.4.0) ----
+ * kuchi_poll() reads bytes, the clock and the terminal size only through kuchi_core_read(),
+ * kuchi_core_now_ms() and kuchi_core_query_size(). They call the platform backend unless a
+ * hook is installed, so unit tests can drive kuchi_poll() on a KuchiTerm that was never
+ * opened with scripted byte chunks, a fake clock and fake sizes. A NULL member of the hook
+ * table means "use the platform function". Not public API. */
+typedef struct KuchiIoHooks {
+    int     (*read)(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms); /* as kuchi_plat_read */
+    int64_t (*now_ms)(void);
+    int     (*query_size)(int *cols, int *rows);                                   /* 0 on success */
+} KuchiIoHooks;
+void    kuchi_core_set_io_hooks(const KuchiIoHooks *hooks); /* NULL restores all platform calls */
+int     kuchi_core_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms);
+int64_t kuchi_core_now_ms(void);
+int     kuchi_core_query_size(int *cols, int *rows);
+
+/* ---- restore string (kuchi_core.c; 0.4.0) ----
+ * The exact bytes every restore path (close, atexit, fatal signal, console-control handler)
+ * writes, in ONE buffer so a signal cannot cut it in the middle:
+ *   [ESC[?2026l if t->in_sync] then (t->alt_active ? KUCHI_SEQ_RESTORE_ALT : KUCHI_SEQ_RESET).
+ * t == NULL gives KUCHI_SEQ_RESET (the minimum that is always safe). Returns the length, or 0
+ * when buf is NULL or cap is smaller than the string. Does not modify *t and is
+ * async-signal-safe (reads two flags, copies bytes, no libc calls). */
+size_t kuchi_restore_sequence(const KuchiTerm *t, char *buf, size_t cap);
 
 /* ---- platform backend (kuchi_posix_tty.c / kuchi_win_vt.c) ----
  * Only one terminal is open at a time; backends keep their state in statics so
