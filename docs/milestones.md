@@ -50,6 +50,32 @@ open. M0 is not done until the Exit and Verify lines below hold on Windows Termi
 
 **Requires:** none.
 
+#### How v0.2.0 maps to the milestones
+
+The tag table above (and the tag scheme in [contract.md](contract.md#versioning)) assigns
+`v0.2.0` to M1. The v0.2.0 release is **not** M1: it ships one additive feature that was not
+an M1 deliverable, motivated by a consumer need (a tool must run under `x=$(tool)`,
+`cmd | tool` and `tool > file`):
+
+- `kuchi_open_ex` with `KUCHI_OPEN_CONTROLLING_TTY` (`/dev/tty`; `CONIN$` / `CONOUT$`) and
+  `KUCHI_OPEN_FDS`, the new error code `KUCHI_ERR_NO_TTY`, the `confirm` example, and the
+  tests for them (details: [contract.md](contract.md#decisions-for-v020)). Plus the trivially
+  related version bump and docs.
+
+What remains of M1 (all four deliverables stay **unchecked**):
+
+- [ ] Color level detection: only the basic environment inference from 0.1.0 exists. In
+  0.2.0 it is reported for the terminal that was actually opened, but there is still no
+  capability matrix, no terminfo and no query of the terminal.
+- [ ] Cursor show/hide: not started (frames can still emit the raw sequences).
+- [ ] Synchronized update (`CSI ?2026`): not started.
+- [ ] Support matrix document (WT, conhost, xterm-compatible): not started.
+
+So the tag is `v0.2.0` by sequence of releases, but M1 is still open; whether its remainder
+ships under a later tag (moving M2 / M3) is an open owner decision
+([contract.md](contract.md#open-items), item 7). The Windows side of the new feature has
+not run on Windows; the same "never run" caveat as M0 applies.
+
 ### M2 — Hardening (release: v0.3.0)
 
 **Goal:** make input handling and teardown robust against hostile input and abnormal exit.

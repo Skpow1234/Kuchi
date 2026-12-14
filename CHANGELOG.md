@@ -6,6 +6,43 @@ All notable changes to Kuchi are documented here, in the style of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+Source-compatible with 0.1.0: `kuchi_open` is unchanged. This release ships the
+controlling-terminal feature only; it does **not** complete milestone M1 (see
+docs/milestones.md).
+
+### Added
+- `kuchi_open_ex(KuchiTerm **out, const KuchiOpenOptions *opts)` and `struct KuchiOpenOptions`
+  (`flags`, `in_fd`, `out_fd`): open a terminal other than stdin/stdout.
+  - `KUCHI_OPEN_CONTROLLING_TTY`: open `/dev/tty` (POSIX; read+write, `O_NOCTTY`, close-on-exec,
+    moved above fd 2) or `CONIN$` / `CONOUT$` (Windows) and use it for both input and output;
+    fds 0/1/2 are never touched, so Kuchi works under `x=$(tool)`, `cmd | tool` and
+    `tool > file`.
+  - `KUCHI_OPEN_FDS`: use caller-owned terminal fds (`in_fd`, `out_fd`); never closed by Kuchi.
+- `KUCHI_ERR_NO_TTY` (-7): no controlling terminal could be opened. Existing codes keep their
+  values; `KUCHI_ERR_NOT_TTY` is unchanged for `kuchi_open` and `KUCHI_OPEN_FDS`.
+- `examples/confirm`: a yes/no prompt that draws on the controlling terminal and prints
+  `yes` / `no` on stdout (works in `$(...)`).
+- Tests: `test_open` (18 unit tests: option validation, error mapping, no-leak on failure, fds
+  path) and `test_pty_tty` (integration: controlling terminal with stdout redirected to a
+  file and stdin from /dev/null or a pipe, old `kuchi_open` still `NOT_TTY`, no controlling
+  terminal, restore on `q` / `exit()` / SIGTERM / SIGHUP / SIGSEGV, resize, `KUCHI_OPEN_FDS`,
+  `confirm` end to end) with the `helper_open` test program.
+- docs: contract (new API, thread/signal/fork statements, compatibility, Enpei stepping-stone
+  note), architecture (terminal selection), security (`/dev/tty`), milestones (how 0.2.0 maps
+  to M1), development, README.
+
+### Changed
+- The backends no longer hard-code fds 0 and 1 / the standard handles: terminal modes, size,
+  reads, writes and the signal / `atexit` / console-control restore all use the terminal that
+  was actually opened. Behavior of `kuchi_open` is identical.
+- Version bumped to 0.2.0 (`project(VERSION)` and `KUCHI_VERSION_MINOR`).
+
+### Not verified
+- The Windows implementation of `CONIN$` / `CONOUT$` and `KUCHI_OPEN_FDS` is compile-checked
+  with mingw-w64 only; it has never run on Windows, and no real terminal emulator was used
+  (the Linux tests use a pty created by the test).
 ## [0.1.0] - 2026-12-12
 
 ### Added

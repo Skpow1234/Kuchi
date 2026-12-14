@@ -9,6 +9,9 @@
  *
  * Threading: a KuchiTerm is used from one thread at a time. Only one KuchiTerm
  * may be open per process at once.
+ *
+ * v0.2.0 adds kuchi_open_ex(): open the controlling terminal (or caller-given fds)
+ * instead of stdin/stdout, so Kuchi works when those are pipes or files.
  */
 #ifndef KUCHI_KUCHI_H
 #define KUCHI_KUCHI_H
@@ -22,18 +25,21 @@ extern "C" {
 
 /* Keep in sync with project(Kuchi VERSION ...) in CMakeLists.txt (checked at configure time). */
 #define KUCHI_VERSION_MAJOR 0
-#define KUCHI_VERSION_MINOR 1
+#define KUCHI_VERSION_MINOR 2
 #define KUCHI_VERSION_PATCH 0
 
-/* Result codes: 0 on success, negative on failure. Names are provisional (experimental). */
+/* Result codes: 0 on success, negative on failure. Names are provisional (experimental).
+ * Existing values never change; new codes are only appended. */
 typedef enum {
     KUCHI_OK              =  0,
     KUCHI_ERR_ARG         = -1, /* bad argument */
-    KUCHI_ERR_NOT_TTY     = -2, /* stdin/stdout is not an interactive terminal */
+    KUCHI_ERR_NOT_TTY     = -2, /* the stdin/stdout (or caller-given) fds are not terminals */
     KUCHI_ERR_NOMEM       = -3,
     KUCHI_ERR_IO          = -4, /* read/write/ioctl failure, or input closed */
     KUCHI_ERR_UNSUPPORTED = -5, /* terminal cannot do VT processing */
-    KUCHI_ERR_STATE       = -6  /* another terminal is already open */
+    KUCHI_ERR_STATE       = -6, /* another terminal is already open */
+    KUCHI_ERR_NO_TTY      = -7  /* (0.2.0) KUCHI_OPEN_CONTROLLING_TTY: no controlling terminal
+                                   (/dev/tty, CONIN$/CONOUT$) could be opened or it is not a tty */
 } KuchiError;
 
 typedef enum {
@@ -97,11 +103,49 @@ typedef struct KuchiTerm KuchiTerm;
 
 /*
  * Open the terminal on stdin/stdout: raw input, VT output. Fails with
- * KUCHI_ERR_NOT_TTY if either is not an interactive terminal. The previous
+ * KUCHI_ERR_NOT_TTY if either is not an interactive terminal (see kuchi_open_ex()
+ * below for the controlling-terminal alternative). The previous
  * terminal modes are restored by kuchi_close(), at exit (atexit), and on a
  * best-effort basis on fatal signals / console control events.
  */
 int  kuchi_open(KuchiTerm **out);
+
+/*
+ * (0.2.0) kuchi_open() with options; use it when stdin/stdout may not be terminals
+ * (`x=$(tool)`, `cmd | tool`, `tool > file`). opts == NULL, or opts->flags == 0, behaves
+ * exactly like kuchi_open(). Flags (mutually exclusive; unknown bits are KUCHI_ERR_ARG):
+ *
+ *   KUCHI_OPEN_CONTROLLING_TTY
+ *       Open the process's controlling terminal (/dev/tty on POSIX; CONIN$ and CONOUT$ on
+ *       Windows) and use it for BOTH input and output. The state of fds 0, 1 and 2 is
+ *       ignored and they are never read, written or modified: stdout stays free for the
+ *       tool's real output. Kuchi owns the opened descriptor/handles and closes them in
+ *       kuchi_close(). Fails with KUCHI_ERR_NO_TTY if there is no controlling terminal
+ *       or it cannot be opened; nothing is written and no terminal mode is changed.
+ *
+ *   KUCHI_OPEN_FDS
+ *       Use opts->in_fd for input and opts->out_fd for output (they may be equal). Both
+ *       must be open terminals, else KUCHI_ERR_NOT_TTY (negative fd: KUCHI_ERR_ARG).
+ *       The caller keeps ownership: Kuchi never closes them, and they must stay open
+ *       until kuchi_close(). On Windows the ints are CRT file descriptors, converted
+ *       with _get_osfhandle().
+ *
+ * Everything else (one terminal per process, restore guarantees, KUCHI_ERR_UNSUPPORTED,
+ * KUCHI_ERR_STATE, ...) is as for kuchi_open(). Zero-initialise the struct
+ * (KuchiOpenOptions o = {0};) so fields added later default to 0.
+ */
+#define KUCHI_OPEN_CONTROLLING_TTY 1u
+#define KUCHI_OPEN_FDS             2u
+
+typedef struct KuchiOpenOptions KuchiOpenOptions;
+struct KuchiOpenOptions {
+    unsigned flags;   /* KUCHI_OPEN_* bits */
+    int      in_fd;   /* used only with KUCHI_OPEN_FDS */
+    int      out_fd;  /* used only with KUCHI_OPEN_FDS */
+};
+
+int  kuchi_open_ex(KuchiTerm **out, const KuchiOpenOptions *opts);
+
 /* Restores terminal state (leaving the alt screen if active) and frees t. NULL is ignored. */
 void kuchi_close(KuchiTerm *t);
 

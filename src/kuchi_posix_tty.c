@@ -5,6 +5,12 @@
  * Mode change: input is made raw (no echo, no line editing, no ISIG - Ctrl+C
  * and Ctrl+Z arrive as keys; no IXON). Output flags are left alone, so "\n" in
  * a frame still returns to column 0 (OPOST/ONLCR), matching the Windows backend.
+ *
+ * Which terminal: by default fds 0 (input) and 1 (output); with
+ * KUCHI_OPEN_CONTROLLING_TTY a private fd for /dev/tty (O_RDWR | O_NOCTTY | O_CLOEXEC,
+ * moved above fd 2) used for both; with KUCHI_OPEN_FDS the caller's fds. Every use below
+ * (termios, size, reads, writes, restore) goes through g_in_fd / g_out_fd, never through
+ * the literal 0 / 1.
  */
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -21,8 +27,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define IN_FD  STDIN_FILENO
-#define OUT_FD STDOUT_FILENO
+#ifndef O_CLOEXEC
+#error "Kuchi needs POSIX.1-2008 O_CLOEXEC"
+#endif
+
+#define TTY_DEFAULT_PATH "/dev/tty"
+#define SIZE_POLL_MS     50 /* KUCHI_OPEN_FDS: the tty may not be ours, so SIGWINCH may not come */
 
 /* Signals after which we restore the terminal and then die with the default action. */
 static const int k_fatal_sigs[] = {
@@ -32,6 +42,11 @@ static const int k_fatal_sigs[] = {
 #define NFATAL ((int)(sizeof k_fatal_sigs / sizeof k_fatal_sigs[0]))
 
 static KuchiTerm *volatile g_term = NULL;
+static volatile int g_in_fd = -1;                /* read by the signal handler */
+static volatile int g_out_fd = -1;
+static int g_owns_fd = 0;                        /* g_in_fd == g_out_fd was opened by us */
+static int g_poll_size = 0;                      /* re-query the size periodically */
+static const char *g_tty_path = TTY_DEFAULT_PATH;
 static struct termios g_saved;
 static volatile sig_atomic_t g_mode_changed = 0; /* raw mode applied, restore pending */
 static volatile int g_wake_w = -1;               /* SIGWINCH self-pipe, write end */
@@ -46,7 +61,7 @@ static int g_winch_installed = 0;
 static void write_best_effort(const char *s, size_t len)
 {
     while (len > 0) {
-        ssize_t n = write(OUT_FD, s, len);
+        ssize_t n = write(g_out_fd, s, len);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -73,7 +88,7 @@ static void restore_now(void)
     } else {
         write_best_effort(KUCHI_SEQ_RESET, sizeof(KUCHI_SEQ_RESET) - 1);
     }
-    (void)tcsetattr(IN_FD, TCSAFLUSH, &g_saved);
+    (void)tcsetattr(g_in_fd, TCSAFLUSH, &g_saved);
 }
 
 static void fatal_handler(int sig)
@@ -140,7 +155,7 @@ static void uninstall_handlers(void)
 int kuchi_plat_query_size(int *cols, int *rows)
 {
     struct winsize ws;
-    if (ioctl(OUT_FD, TIOCGWINSZ, &ws) != 0) {
+    if (ioctl(g_out_fd, TIOCGWINSZ, &ws) != 0) {
         return -1;
     }
     *cols = ws.ws_col > 0 ? ws.ws_col : 80;
@@ -148,17 +163,74 @@ int kuchi_plat_query_size(int *cols, int *rows)
     return 0;
 }
 
-int kuchi_plat_open(KuchiTerm *t)
+void kuchi_plat_set_tty_path(const char *path)
+{
+    g_tty_path = path != NULL ? path : TTY_DEFAULT_PATH;
+}
+
+static void release_fds(void)
+{
+    if (g_owns_fd && g_out_fd >= 0) {
+        (void)close(g_out_fd);
+    }
+    g_owns_fd = 0;
+    g_in_fd = -1;
+    g_out_fd = -1;
+    g_poll_size = 0;
+}
+
+/* Open the controlling terminal. Returns an fd >= 3 (so a later dup2 onto 0/1/2 by the
+ * application cannot clobber it) or a negative KuchiError. */
+static int open_controlling_tty(void)
+{
+    int fd = open(g_tty_path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    int hi;
+
+    if (fd < 0) {
+        /* ENXIO (no controlling terminal), ENOENT, EACCES, ...: no usable terminal. */
+        return (errno == EMFILE || errno == ENFILE) ? KUCHI_ERR_IO : KUCHI_ERR_NO_TTY;
+    }
+    if (!isatty(fd)) {
+        close(fd);
+        return KUCHI_ERR_NO_TTY;
+    }
+    hi = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    close(fd);
+    return hi >= 0 ? hi : KUCHI_ERR_IO;
+}
+
+int kuchi_plat_open(KuchiTerm *t, const KuchiOpenOptions *opts)
 {
     struct termios raw;
     struct sigaction sa;
     int pipefd[2];
     int i;
 
-    if (!isatty(IN_FD) || !isatty(OUT_FD)) {
-        return KUCHI_ERR_NOT_TTY;
+    if (opts->flags & KUCHI_OPEN_CONTROLLING_TTY) {
+        int fd = open_controlling_tty();
+        if (fd < 0) {
+            return fd; /* nothing opened, nothing written, no mode touched */
+        }
+        g_in_fd = fd;
+        g_out_fd = fd;
+        g_owns_fd = 1;
+    } else if (opts->flags & KUCHI_OPEN_FDS) {
+        if (!isatty(opts->in_fd) || !isatty(opts->out_fd)) {
+            return KUCHI_ERR_NOT_TTY;
+        }
+        g_in_fd = opts->in_fd;
+        g_out_fd = opts->out_fd;
+        g_poll_size = 1;
+    } else {
+        if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+            return KUCHI_ERR_NOT_TTY;
+        }
+        g_in_fd = STDIN_FILENO;
+        g_out_fd = STDOUT_FILENO;
     }
-    if (tcgetattr(IN_FD, &g_saved) != 0) {
+
+    if (tcgetattr(g_in_fd, &g_saved) != 0) {
+        release_fds();
         return KUCHI_ERR_IO;
     }
     if (kuchi_plat_query_size(&t->cols, &t->rows) != 0) {
@@ -166,11 +238,13 @@ int kuchi_plat_open(KuchiTerm *t)
         t->rows = 24;
     }
     if (pipe(pipefd) != 0) {
+        release_fds();
         return KUCHI_ERR_IO;
     }
     if (set_nonblock_cloexec(pipefd[0]) != 0 || set_nonblock_cloexec(pipefd[1]) != 0) {
         close(pipefd[0]);
         close(pipefd[1]);
+        release_fds();
         return KUCHI_ERR_IO;
     }
     g_wake_r = pipefd[0];
@@ -208,10 +282,11 @@ int kuchi_plat_open(KuchiTerm *t)
     raw.c_cc[VTIME] = 0;
 
     g_mode_changed = 1; /* from here on, handlers restore g_saved */
-    if (tcsetattr(IN_FD, TCSAFLUSH, &raw) != 0) {
+    if (tcsetattr(g_in_fd, TCSAFLUSH, &raw) != 0) {
         g_mode_changed = 0;
         uninstall_handlers();
         g_term = NULL;
+        release_fds();
         return KUCHI_ERR_IO;
     }
     return KUCHI_OK;
@@ -223,8 +298,8 @@ void kuchi_plat_close(KuchiTerm *t)
     uninstall_handlers();
     g_term = NULL;
     t->alt_active = 0;
+    release_fds(); /* closes the fd only if Kuchi opened it (controlling-tty mode) */
 }
-
 /* ---- I/O ---- */
 
 int64_t kuchi_plat_now_ms(void)
@@ -237,14 +312,14 @@ int64_t kuchi_plat_now_ms(void)
 int kuchi_plat_write(const char *buf, size_t len)
 {
     while (len > 0) {
-        ssize_t n = write(OUT_FD, buf, len);
+        ssize_t n = write(g_out_fd, buf, len);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 struct pollfd p;
-                p.fd = OUT_FD;
+                p.fd = g_out_fd;
                 p.events = POLLOUT;
                 p.revents = 0;
                 (void)poll(&p, 1, -1);
@@ -265,13 +340,18 @@ int kuchi_plat_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms
     for (;;) {
         struct pollfd fds[2];
         int wait = timeout_ms;
+        int sliced = 0;
         int r;
 
         if (timeout_ms > 0) {
             int64_t left = timeout_ms - (kuchi_plat_now_ms() - start);
             wait = left > 0 ? (int)left : 0;
         }
-        fds[0].fd = IN_FD;
+        if (g_poll_size && (wait < 0 || wait > SIZE_POLL_MS)) {
+            wait = SIZE_POLL_MS; /* caller-given fds: do not rely on SIGWINCH alone */
+            sliced = 1;
+        }
+        fds[0].fd = g_in_fd;
         fds[0].events = POLLIN;
         fds[0].revents = 0;
         fds[1].fd = g_wake_r;
@@ -292,7 +372,7 @@ int kuchi_plat_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms
             t->resize_pending = 1;
         }
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-            ssize_t n = read(IN_FD, buf, cap);
+            ssize_t n = read(g_in_fd, buf, cap);
             if (n > 0) {
                 return (int)n;
             }
@@ -303,10 +383,16 @@ int kuchi_plat_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms
                 }
             }
         }
+        if (g_poll_size) {
+            int cols, rows;
+            if (kuchi_plat_query_size(&cols, &rows) == 0 && (cols != t->cols || rows != t->rows)) {
+                t->resize_pending = 1;
+            }
+        }
         if (t->resize_pending) {
             return 0;
         }
-        if (r == 0 && timeout_ms >= 0) {
+        if (r == 0 && timeout_ms >= 0 && !sliced) {
             return 0;
         }
         if (timeout_ms >= 0 && kuchi_plat_now_ms() - start >= timeout_ms) {

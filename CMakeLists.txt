@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Kuchi VERSION 0.1.0 LANGUAGES C)
+project(Kuchi VERSION 0.2.0 LANGUAGES C)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(KUCHI_IS_TOP_LEVEL ON)
@@ -95,6 +95,10 @@ if(KUCHI_BUILD_EXAMPLES)
   add_executable(hello_alt_screen examples/hello_alt_screen.c)
   target_link_libraries(hello_alt_screen PRIVATE kuchi)
   kuchi_configure_target(hello_alt_screen)
+
+  add_executable(confirm examples/confirm.c)
+  target_link_libraries(confirm PRIVATE kuchi)
+  kuchi_configure_target(confirm)
 endif()
 
 # --- tests ----------------------------------------------------------------------------

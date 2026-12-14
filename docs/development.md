@@ -83,7 +83,7 @@ There is no upstream, so **there are no fakes** (no `tests/fakes/` directory).
 | CTest label | What it contains | Needs a tty? |
 |-------------|------------------|--------------|
 | `unit` | Parser / escape-sequence tests driven by **byte fixtures**: golden byte streams to `KuchiEvent` (arrows, enter, esc, resize sequences), input buffer caps, overlong ESC and paste-storm rejection, capability (color level) inference from fixture values. Fast, deterministic. | No |
-| `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). Implemented so far: `test_pty` (Linux), which runs the demo inside a pseudo-terminal it creates itself (so it needs no tty of its own), sends keys and a resize, and checks alt screen enter/leave, the frame text, and termios restore after q / Esc / Ctrl+C / SIGTERM / SIGHUP / SIGSEGV. Windows has no automated tty test. | Yes (pty test: no, it makes its own) |
+| `integration` | Real-tty demos: `examples/hello_alt_screen` on **Windows Terminal** and on one Unix tty (the M0 exit criterion); alt screen restore, cursor, synchronized update, resize, kill/crash restore checklist (M2). Implemented so far: `test_pty` (Linux), which runs the demo inside a pseudo-terminal it creates itself (so it needs no tty of its own), sends keys and a resize, and checks alt screen enter/leave, the frame text, and termios restore after q / Esc / Ctrl+C / SIGTERM / SIGHUP / SIGSEGV. Since 0.2.0 also `test_pty_tty` (Linux): runs `tests/helper_open` and `examples/confirm` in a pty that is their **controlling** terminal while their stdin is `/dev/null` or a pipe and their stdout is a file, and checks `kuchi_open_ex` (draws and reads on the pty, stdout untouched, old `kuchi_open` still `NOT_TTY`, no controlling terminal gives `NO_TTY` with nothing drawn, restore on q / `exit()` / SIGTERM / SIGHUP / SIGSEGV, resize, `KUCHI_OPEN_FDS`, `confirm` end to end). Windows has no automated tty test. | Yes (pty tests: no, they make their own) |
 
 The M2 parser fuzz harness reuses the same byte-in / event-out entry point as the unit tests.
 
@@ -123,6 +123,41 @@ visible for work on another project, mount the parent folder instead
 If the mount is empty, run `podman machine start` first and make sure the repo
 is under a folder shared with the Podman machine (`C:\Users\...` by default).
 
+## Controlling-terminal path (0.2.0)
+
+`kuchi_open_ex(..., KUCHI_OPEN_CONTROLLING_TTY)` is exercised in three layers:
+
+- `test_open` (`unit`): option validation, error mapping, no leaked fd after a failed open. It
+  needs no terminal: the POSIX open path is pointed at fixture paths through the internal
+  `kuchi_plat_set_tty_path()` seam, and the fds path is fed pipes, `/dev/null` and closed fds.
+  It also passes (skipping the stdin/stdout checks) when you run it by hand on a real terminal.
+- `test_pty_tty` (`integration`, Linux): a real success path, see the table above.
+- By hand, from a real terminal (`podman run -it ...`), after building:
+
+```sh
+answer=$(build-linux/confirm "Delete everything?")   # prompt drawn on the terminal
+echo "exit=$? answer=$answer"                        # exit=0 answer=yes   (n: 1/no, Esc: 130/empty)
+echo data | build-linux/confirm "Proceed?" > /tmp/result.txt; cat /tmp/result.txt
+build-linux/confirm --stdio "x" > /tmp/r.txt         # v0.1.0 behavior: refused, stdout is not a tty
+```
+
+Run the pty tests repeatedly when touching timing-sensitive code (they must be deterministic):
+
+```bash
+for i in $(seq 1 20); do ctest --test-dir build-linux -L integration || break; done
+```
+
+Sanitizers: configure with
+`-DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"`
+and run the integration tests with
+`ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:handle_abort=0:handle_sigfpe=0:handle_sigill=0`:
+Kuchi (by design) does not take over a fatal signal that already has a handler, and AddressSanitizer
+installs its own, so without that setting the SIGSEGV restore scenarios of both pty tests fail
+under ASan (also for 0.1.0's `test_pty`).
+
+Not covered: the Windows `CONIN$` / `CONOUT$` and `KUCHI_OPEN_FDS` code has been compiled with
+mingw-w64 only (next section) and never run; no real terminal emulator was used for any test.
+
 ## Cross-compile check of the Windows backend
 
 The image also has `mingw-w64`, so `src/kuchi_win_vt.c`, the library, the demo and the unit
@@ -136,7 +171,7 @@ cmake -S . -B build-mingw -G Ninja \
   -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
   -DKUCHI_WARNINGS_AS_ERRORS=ON
 cmake --build build-mingw
-# produces build-mingw/libkuchi.a, hello_alt_screen.exe and tests/*.exe; do not run them here
+# produces build-mingw/libkuchi.a, hello_alt_screen.exe, confirm.exe and tests/*.exe (the pty tests are Linux-only and not built); do not run them here
 ```
 
 ## Native Windows (gcc / MSVC)

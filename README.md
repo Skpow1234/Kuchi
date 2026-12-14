@@ -5,8 +5,26 @@ Terminal I/O layer for the Chakai Stack. C17 static library.
 
 **Requires:** nothing (CRT, Win32 console and POSIX tty only). See [docs/relations.md](docs/relations.md#requires).
 
-## Documentation
+## Use it when stdin/stdout are not terminals (0.2.0)
 
+`kuchi_open` needs stdin and stdout to be terminals. To work under `x=$(tool)`, `cmd | tool` or
+`tool > file`, open the controlling terminal instead; stdout stays yours for the result:
+
+```c
+KuchiOpenOptions o = {0};
+o.flags = KUCHI_OPEN_CONTROLLING_TTY;      /* /dev/tty, or CONIN$/CONOUT$ on Windows */
+KuchiTerm *t;
+int rc = kuchi_open_ex(&t, &o);            /* KUCHI_ERR_NO_TTY when there is no terminal */
+```
+
+```sh
+answer=$(build/confirm "Delete everything?")   # prompt on the terminal, "yes"/"no" captured
+```
+
+Details: [docs/contract.md](docs/contract.md#decisions-for-v020). The Windows path has only been
+compile-checked (never run on Windows).
+
+## Documentation
 All project documentation lives in [`docs/`](docs/).
 
 | Doc | What it covers |

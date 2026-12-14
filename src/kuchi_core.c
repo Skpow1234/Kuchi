@@ -25,11 +25,12 @@ const char *kuchi_strerror(int code)
     case KUCHI_ERR_IO:          return "terminal I/O error";
     case KUCHI_ERR_UNSUPPORTED: return "terminal does not support VT processing";
     case KUCHI_ERR_STATE:       return "a terminal is already open";
+    case KUCHI_ERR_NO_TTY:      return "no controlling terminal available";
     default:                    return "unknown error";
     }
 }
 
-int kuchi_open(KuchiTerm **out)
+static int open_with(KuchiTerm **out, const KuchiOpenOptions *opts)
 {
     KuchiTerm *t;
     int rc;
@@ -38,6 +39,15 @@ int kuchi_open(KuchiTerm **out)
         return KUCHI_ERR_ARG;
     }
     *out = NULL;
+    if (opts->flags & ~(KUCHI_OPEN_CONTROLLING_TTY | KUCHI_OPEN_FDS)) {
+        return KUCHI_ERR_ARG; /* unknown flag bits */
+    }
+    if ((opts->flags & KUCHI_OPEN_CONTROLLING_TTY) && (opts->flags & KUCHI_OPEN_FDS)) {
+        return KUCHI_ERR_ARG; /* mutually exclusive */
+    }
+    if ((opts->flags & KUCHI_OPEN_FDS) && (opts->in_fd < 0 || opts->out_fd < 0)) {
+        return KUCHI_ERR_ARG;
+    }
     if (g_active != NULL) {
         return KUCHI_ERR_STATE;
     }
@@ -54,7 +64,7 @@ int kuchi_open(KuchiTerm **out)
     kuchi_input_init(&t->parser);
     t->color = kuchi_caps_detect_color();
 
-    rc = kuchi_plat_open(t);
+    rc = kuchi_plat_open(t, opts);
     if (rc != KUCHI_OK) {
         free(t);
         return rc;
@@ -63,6 +73,18 @@ int kuchi_open(KuchiTerm **out)
     g_active = t;
     *out = t;
     return KUCHI_OK;
+}
+
+int kuchi_open(KuchiTerm **out)
+{
+    static const KuchiOpenOptions defaults = {0u, 0, 0};
+    return open_with(out, &defaults);
+}
+
+int kuchi_open_ex(KuchiTerm **out, const KuchiOpenOptions *opts)
+{
+    static const KuchiOpenOptions defaults = {0u, 0, 0};
+    return open_with(out, opts != NULL ? opts : &defaults);
 }
 
 void kuchi_close(KuchiTerm *t)

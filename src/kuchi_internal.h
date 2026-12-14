@@ -47,8 +47,10 @@ KuchiColorLevel kuchi_caps_detect_color(void);
  * Only one terminal is open at a time; backends keep their state in statics so
  * that signal / console-control handlers can restore it. */
 
-/* Verify a tty, save modes, enter raw/VT mode, install restore hooks, set t->cols/rows. */
-int     kuchi_plat_open(KuchiTerm *t);
+/* Pick the terminal per opts (already validated by the core; flags 0 = stdin/stdout),
+ * verify it is a tty, save modes, enter raw/VT mode, install restore hooks, set
+ * t->cols/rows. On failure nothing is left changed or open. */
+int     kuchi_plat_open(KuchiTerm *t, const KuchiOpenOptions *opts);
 /* Idempotent and best-effort async-safe: restore modes (and leave the alt screen if
  * t->alt_active). Does not free anything. */
 void    kuchi_plat_restore(KuchiTerm *t);
@@ -60,5 +62,12 @@ int     kuchi_plat_write(const char *buf, size_t len);
 int     kuchi_plat_read(KuchiTerm *t, unsigned char *buf, size_t cap, int timeout_ms);
 int     kuchi_plat_query_size(int *cols, int *rows); /* 0 on success */
 int64_t kuchi_plat_now_ms(void);                     /* monotonic */
+
+#ifndef _WIN32
+/* Test seam (POSIX only, not public): path opened for KUCHI_OPEN_CONTROLLING_TTY instead
+ * of "/dev/tty"; NULL restores the default. Lets unit tests exercise the open/failure
+ * paths deterministically without depending on the test runner's terminal. */
+void    kuchi_plat_set_tty_path(const char *path);
+#endif
 
 #endif /* KUCHI_INTERNAL_H */

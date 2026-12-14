@@ -12,6 +12,12 @@
  *         kuchi_close(), the atexit hook, a console control handler (Ctrl+Break, window
  *         close, logoff, shutdown) and an unhandled-exception filter.
  *
+ * Which console: by default the process standard handles (GetStdHandle); with
+ * KUCHI_OPEN_CONTROLLING_TTY the console itself, opened with CreateFileW("CONIN$") and
+ * CreateFileW("CONOUT$") (read+write, shared), whatever stdin/stdout are redirected to;
+ * with KUCHI_OPEN_FDS the handles behind the caller's CRT fds (_get_osfhandle). Handles
+ * opened here are closed by kuchi_close(); caller-given and standard handles never are.
+ *
  * NOTE: written from the documented Win32 console API; compile-checked with
  * mingw-w64 only, never run on Windows by the author of this file.
  */
@@ -21,6 +27,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <io.h>
 
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
@@ -41,6 +48,7 @@ static KuchiTerm *volatile g_term = NULL;
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = NULL;
 static int g_hooks_installed = 0;
 static WCHAR g_high_surrogate = 0;
+static int g_owns_handles = 0; /* g_in / g_out were opened by us (CONIN$ / CONOUT$) */
 
 /* ---- restore ---- */
 
@@ -108,16 +116,64 @@ int kuchi_plat_query_size(int *cols, int *rows)
     return 0;
 }
 
-int kuchi_plat_open(KuchiTerm *t)
+static void release_handles(void)
 {
-    DWORD out_mode, in_mode;
+    if (g_owns_handles) {
+        if (g_in != NULL && g_in != INVALID_HANDLE_VALUE) {
+            (void)CloseHandle(g_in);
+        }
+        if (g_out != NULL && g_out != INVALID_HANDLE_VALUE) {
+            (void)CloseHandle(g_out);
+        }
+    }
+    g_owns_handles = 0;
+    g_in = NULL;
+    g_out = NULL;
+}
 
-    g_in = GetStdHandle(STD_INPUT_HANDLE);
-    g_out = GetStdHandle(STD_OUTPUT_HANDLE);
+static HANDLE open_console_device(const wchar_t *name)
+{
+    return CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_EXISTING, 0, NULL);
+}
+
+/* Fills g_in / g_out per opts and checks both are consoles. */
+static int pick_handles(const KuchiOpenOptions *opts)
+{
+    if (opts->flags & KUCHI_OPEN_CONTROLLING_TTY) {
+        g_in = open_console_device(L"CONIN$");
+        g_out = open_console_device(L"CONOUT$");
+        g_owns_handles = 1;
+        if (g_in == INVALID_HANDLE_VALUE || g_out == INVALID_HANDLE_VALUE ||
+            !GetConsoleMode(g_in, &g_saved_in) || !GetConsoleMode(g_out, &g_saved_out)) {
+            release_handles();
+            return KUCHI_ERR_NO_TTY; /* no console attached, or not a console */
+        }
+        return KUCHI_OK;
+    }
+    if (opts->flags & KUCHI_OPEN_FDS) {
+        g_in = (HANDLE)_get_osfhandle(opts->in_fd);
+        g_out = (HANDLE)_get_osfhandle(opts->out_fd);
+    } else {
+        g_in = GetStdHandle(STD_INPUT_HANDLE);
+        g_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    }
     if (g_in == NULL || g_in == INVALID_HANDLE_VALUE ||
         g_out == NULL || g_out == INVALID_HANDLE_VALUE ||
         !GetConsoleMode(g_in, &g_saved_in) || !GetConsoleMode(g_out, &g_saved_out)) {
+        release_handles(); /* not owned: just forgets them */
         return KUCHI_ERR_NOT_TTY; /* redirected, or no console */
+    }
+    return KUCHI_OK;
+}
+
+int kuchi_plat_open(KuchiTerm *t, const KuchiOpenOptions *opts)
+{
+    DWORD out_mode, in_mode;
+    int rc = pick_handles(opts);
+
+    if (rc != KUCHI_OK) {
+        return rc;
     }
     g_saved_cp = GetConsoleOutputCP();
     if (kuchi_plat_query_size(&t->cols, &t->rows) != 0) {
@@ -164,8 +220,8 @@ void kuchi_plat_close(KuchiTerm *t)
     }
     g_term = NULL;
     t->alt_active = 0;
+    release_handles(); /* closes CONIN$ / CONOUT$ only if Kuchi opened them */
 }
-
 /* ---- I/O ---- */
 
 int64_t kuchi_plat_now_ms(void)

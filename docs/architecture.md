@@ -12,8 +12,9 @@ kuchi/
     kuchi_input.c         (+ kuchi_input.h: OS-independent byte -> event state machine)
     kuchi_caps.c
     kuchi_internal.h      (private: shared state and the backend interface)
-  tests/                  (unit: parser byte fixtures; integration: tty demos; no fakes - no upstream)
+  tests/                  (unit: parser byte fixtures, open options; integration: pty demos; no fakes - no upstream)
   examples/hello_alt_screen.c
+  examples/confirm.c     (0.2.0: yes/no prompt that works under $(...), pipes, redirects)
   docs/
   .github/workflows/ci.yml
   CMakeLists.txt
@@ -42,7 +43,8 @@ typedef struct KuchiEvent KuchiEvent; /* 0.1.0: key + resize; mouse and tick are
 
 typedef struct KuchiTerm KuchiTerm;
 
-int  kuchi_open(KuchiTerm **out);
+int  kuchi_open(KuchiTerm **out);                              /* stdin/stdout */
+int  kuchi_open_ex(KuchiTerm **out, const KuchiOpenOptions *opts); /* 0.2.0: controlling tty / fds */
 void kuchi_close(KuchiTerm *t);          /* restore always */
 
 int  kuchi_enter_alt(KuchiTerm *t);
@@ -88,7 +90,9 @@ the alternate screen), and untrusted text placed in a frame can inject escape se
 4. **Capability honesty** — wrong truecolor guess muddies upper-layer styling (Chakai/the app maps Kuchi's level to Irodori's own enum); detect and expose.
 5. **No policy above I/O** — Kuchi does not know “list selection” or “form field.”
 6. **Test the parser** — golden byte streams → `KuchiEvent`; fuzz later.
-7. **TTY or refuse** — interactive APIs should fail clearly when stdout is not a tty.
+7. **TTY or refuse** — interactive APIs should fail clearly when there is no terminal: `kuchi_open`
+   refuses when stdin/stdout are not terminals; `kuchi_open_ex` can open the controlling
+   terminal instead and refuses with `KUCHI_ERR_NO_TTY` when there is none.
 
 ---
 
@@ -158,3 +162,44 @@ never run on Windows when this was written).
 `truecolor`/`24bit`, `WT_SESSION` (Windows Terminal) and `TERM` (`*256color`, `*-direct`,
 `dumb`, otherwise 16); a Windows console without `TERM` is reported as 256. The full
 capability matrix is M1.
+
+---
+
+## Terminal selection (v0.2.0)
+
+`kuchi_open_ex` decides *which terminal* Kuchi talks to; everything after that is unchanged.
+
+```text
+kuchi_open(out)                         -> options {flags 0}
+kuchi_open_ex(out, opts)  flags 0       -> stdin (input) + stdout (output)      NOT_TTY if either is no tty
+                          CONTROLLING   -> one private fd/handle for both       NO_TTY if none
+                          FDS           -> caller's in_fd / out_fd              NOT_TTY if either is no tty
+```
+
+**Backend interface.** `kuchi_plat_open(t, opts)` receives the validated options. The POSIX
+backend keeps `g_in_fd` / `g_out_fd` instead of the literal `STDIN_FILENO` / `STDOUT_FILENO`
+and every use (termios, `TIOCGWINSZ`, reads, writes, signal-time restore) goes through them.
+Both are the same fd in controlling-terminal mode. The Windows backend does the same with
+`g_in` / `g_out` handles (`GetStdHandle`, `CONIN$` / `CONOUT$`, or `_get_osfhandle`).
+
+**Controlling terminal on POSIX.** `open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC)`;
+the fd is verified with `isatty`, then duplicated above fd 2 with `F_DUPFD_CLOEXEC` so that
+the application cannot lose it by `dup2`-ing onto 0/1/2. `O_NOCTTY` means Kuchi can never
+make a terminal the controlling terminal of a process that had none. `kuchi_close` closes
+the fd after restoring; the exit and signal paths restore on it without closing.
+
+**Resize.** `SIGWINCH` still feeds the self-pipe; the size is re-read with `TIOCGWINSZ` on the
+tty fd (so output redirection no longer matters). For `KUCHI_OPEN_FDS` the poll loop also
+re-reads the size every 50 ms, because a terminal that is not the controlling terminal sends
+this process no `SIGWINCH`.
+
+**Failure is side-effect free.** The terminal is chosen and verified before the saved modes,
+the wake pipe, the signal handlers or the `KuchiTerm` are touched, so a `NO_TTY` / `NOT_TTY`
+open leaves nothing to undo.
+
+**Test seam.** `kuchi_plat_set_tty_path()` (internal header, POSIX) replaces `/dev/tty` so unit tests can drive the
+open and error paths without a terminal; it is not part of the public API.
+
+**Why not `isatty(1)`-based fallback?** Falling back silently from "stdout is not a tty" to
+the controlling terminal inside `kuchi_open` would change v0.1.0 behavior (and surprise callers that
+rely on the refusal), so the choice is explicit and opt-in.

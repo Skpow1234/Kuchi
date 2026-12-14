@@ -12,6 +12,7 @@ endfunction()
 
 kuchi_add_unit_test(test_input)
 kuchi_add_unit_test(test_caps)
+kuchi_add_unit_test(test_open)
 kuchi_add_unit_test(test_core)
 target_compile_definitions(test_core PRIVATE
   KUCHI_EXPECT_MAJOR=${PROJECT_VERSION_MAJOR}
@@ -30,4 +31,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND TARGET he
   add_dependencies(test_pty hello_alt_screen)
   add_test(NAME test_pty COMMAND test_pty $<TARGET_FILE:hello_alt_screen>)
   set_tests_properties(test_pty PROPERTIES LABELS integration TIMEOUT 120)
+endif()
+
+# kuchi_open_ex() integration: helper_open and examples/confirm run in a pty that is their
+# CONTROLLING terminal while their stdin/stdout are /dev/null, a pipe or a file.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND TARGET confirm)
+  add_executable(helper_open helper_open.c)
+  target_link_libraries(helper_open PRIVATE kuchi)
+  kuchi_configure_target(helper_open)
+
+  add_executable(test_pty_tty test_pty_tty.c)
+  kuchi_configure_target(test_pty_tty)
+  if(KUCHI_UTIL_LIBRARY)
+    target_link_libraries(test_pty_tty PRIVATE ${KUCHI_UTIL_LIBRARY})
+  else()
+    find_library(KUCHI_UTIL_LIBRARY util)
+    if(KUCHI_UTIL_LIBRARY)
+      target_link_libraries(test_pty_tty PRIVATE ${KUCHI_UTIL_LIBRARY})
+    endif()
+  endif()
+  add_dependencies(test_pty_tty helper_open confirm)
+  add_test(NAME test_pty_tty COMMAND test_pty_tty $<TARGET_FILE:helper_open> $<TARGET_FILE:confirm>)
+  set_tests_properties(test_pty_tty PROPERTIES LABELS integration TIMEOUT 180)
 endif()
